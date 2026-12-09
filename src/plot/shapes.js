@@ -1,3 +1,4 @@
+import { rgba } from '../lib/color'
 import { scaleTable } from './colormap'
 
 // Box, violin and heatmap series. Each draws one series into the plot area (already clipped by the caller);
@@ -5,11 +6,6 @@ import { scaleTable } from './colormap'
 
 const BOX_HALF = 0.25 // half the width of a box, in group spacings
 const VIOLIN_HALF = 0.45 // half the widest part of a violin
-const alpha = (hex, a) => {
-  const n = parseInt(hex.slice(1), 16)
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
-}
-
 /** One box: the box from the first to third quartile, the median line, whiskers, and any outlier dots. */
 export function drawBox(ctx, s, geo, ys) {
   const { xs } = geo
@@ -19,7 +15,7 @@ export function drawBox(ctx, s, geo, ys) {
   const right = xs.px(pos + BOX_HALF)
   const mid = xs.px(pos)
   const [yq1, yq3, ymed, ylo, yhi] = [q1, q3, median, lo, hi].map((v) => ys.px(v))
-  ctx.fillStyle = alpha(s.color, 0.3)
+  ctx.fillStyle = rgba(s.color, 0.3)
   ctx.fillRect(left, yq3, right - left, yq1 - yq3)
   ctx.strokeStyle = s.color
   ctx.lineWidth = 1.5
@@ -60,7 +56,7 @@ export function drawViolin(ctx, s, geo, ys) {
   }
   for (let k = n - 1; k >= 0; k--) ctx.lineTo(xs.px(pos + width(k)), ys.px(grid[k]))
   ctx.closePath()
-  ctx.fillStyle = s.fill ?? alpha(s.color, 0.4)
+  ctx.fillStyle = s.fill ?? rgba(s.color, 0.4)
   ctx.fill()
   ctx.strokeStyle = s.color
   ctx.lineWidth = 1.5

@@ -6,6 +6,8 @@ import { DataTable, StatsTable } from './components/Tables'
 import { useDebounced } from './hooks'
 import { activeChips } from './lib/chips'
 import { parseCsv } from './lib/csv'
+import { numericNames } from './lib/data'
+import { readStored, saveBlob, typingTarget, writeStored } from './lib/dom'
 import { evaluateColumn } from './lib/expression'
 import { estimateFs, FILTERS } from './lib/filters'
 import {
@@ -17,19 +19,26 @@ import {
   sourcesFromFiles,
 } from './lib/files'
 import { buildFigure } from './lib/plots'
+import {
+  addFormulaColumn,
+  dropFromOpts,
+  editedFileName,
+  moveColumnTo,
+  removeColumn,
+  renameColumn,
+  renameInOpts,
+  toCsv,
+  uniqueName,
+} from './lib/tableEdit'
+import { parseTableView, TABLE_VIEW_KEY } from './lib/tableView'
 import { DEFAULT_OPTS, INDEX, MAX_TRACES, NONE, CUSTOM } from './lib/types'
 
 const THEME_KEY = 'csv-explorer-theme'
 
 // Dark is the default, matching echotops.github.io and vector-fields; the choice is remembered.
 function savedTheme() {
-  try {
-    const saved = localStorage.getItem(THEME_KEY)
-    if (saved === 'Light' || saved === 'Dark') return saved
-  } catch {
-    // fall through to the default
-  }
-  return DEFAULT_OPTS.theme
+  const saved = readStored(THEME_KEY)
+  return saved === 'Light' || saved === 'Dark' ? saved : DEFAULT_OPTS.theme
 }
 
 const SIDEBAR_KEY = 'csv-explorer-sidebar'
@@ -40,7 +49,7 @@ const SIDEBAR_MAX = 640
 // Width and collapsed state of the controls column, remembered like the theme.
 function savedSidebar() {
   try {
-    const saved = JSON.parse(localStorage.getItem(SIDEBAR_KEY) ?? '{}')
+    const saved = JSON.parse(readStored(SIDEBAR_KEY) ?? '{}')
     const width = Number(saved.width)
     return {
       width: width >= SIDEBAR_MIN && width <= SIDEBAR_MAX ? width : SIDEBAR_DEFAULT,
@@ -51,14 +60,10 @@ function savedSidebar() {
   }
 }
 
-// Keystrokes meant for a text box (or a drop-down) must never trigger a shortcut.
-const typingTarget = (t) =>
-  t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))
-
 /** Keep the user's picks across files where the columns still exist; otherwise choose sensible defaults. */
 function reconcile(o, t) {
-  const numeric = t.names.filter((n) => t.cols[n].kind === 'num')
-  const firstKind = t.cols[t.names[0]].kind
+  const numeric = numericNames(t)
+  const firstKind = t.cols[t.names[0]]?.kind
   const x =
     t.names.includes(o.x) || o.x === CUSTOM
       ? o.x
@@ -66,9 +71,13 @@ function reconcile(o, t) {
         ? t.names[0]
         : INDEX
   // formula traces survive a file switch too (they may fail on the new file — the panel says why)
-  let traces = o.traces.filter((tr) => t.names.includes(tr.col) || tr.col === CUSTOM).slice(0, MAX_TRACES)
+  let traces = o.traces
+    .filter((tr) => t.names.includes(tr.col) || tr.col === CUSTOM)
+    .slice(0, MAX_TRACES)
+    // a trace's own X column goes back to the main X axis if the new file doesn't have it
+    .map((tr) => (tr.xcol && tr.xcol !== CUSTOM && tr.xcol !== INDEX && !t.names.includes(tr.xcol) ? { ...tr, xcol: '' } : tr))
   if (!traces.length) traces = [{ col: numeric.find((c) => c !== x) ?? NONE, side: 'L', expr: '', color: '' }]
-  return { x, traces, colorBy: numeric.includes(o.colorBy) ? o.colorBy : NONE }
+  return { x, traces, colorBy: numeric.includes(o.colorBy) || o.colorBy === CUSTOM ? o.colorBy : NONE }
 }
 
 export default function App() {
@@ -77,6 +86,13 @@ export default function App() {
   const [folder, setFolder] = useState(null)
   const [table, setTable] = useState(null)
   const [loadMsg, setLoadMsg] = useState('')
+  const [dataMsg, setDataMsg] = useState('')
+  const [tableView, setTableView] = useState(() => parseTableView(readStored(TABLE_VIEW_KEY)))
+  useEffect(() => writeStored(TABLE_VIEW_KEY, JSON.stringify(tableView)), [tableView])
+  // Edits made in the Data tab, per file, so they survive switching files; Reload throws them away.
+  const [edits, setEdits] = useState(() => new Map())
+  const editsRef = useRef(edits)
+  const originals = useRef(new Map())
   const [reloadTick, setReloadTick] = useState(0)
   const [opts, setOpts] = useState(() => ({ ...DEFAULT_OPTS, theme: savedTheme() }))
   const [main, setMain] = useState('plot')
@@ -102,20 +118,10 @@ export default function App() {
       root.classList.add('theme-fade')
       timer = setTimeout(() => root.classList.remove('theme-fade'), 250)
     }
-    try {
-      localStorage.setItem(THEME_KEY, opts.theme)
-    } catch {
-      // storage can be blocked (private windows, strict settings) — the theme just won't be remembered
-    }
+    writeStored(THEME_KEY, opts.theme)
     return () => clearTimeout(timer)
   }, [opts.theme])
-  useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_KEY, JSON.stringify(sidebar))
-    } catch {
-      // not remembered, same as the theme
-    }
-  }, [sidebar])
+  useEffect(() => writeStored(SIDEBAR_KEY, JSON.stringify(sidebar)), [sidebar])
   useEffect(() => {
     const src = sourcesRef.current.find((s) => s.id === selected)
     if (!src) return
@@ -126,8 +132,11 @@ export default function App() {
         const text = await src.read()
         await new Promise((r) => setTimeout(r, 0))
         if (req !== request.current) return
-        const t = parseCsv(text, src.label.split('/').pop() ?? src.label)
+        const parsed = parseCsv(text, src.label.split('/').pop() ?? src.label)
+        originals.current.set(src.id, parsed)
+        const t = editsRef.current.get(src.id) ?? parsed
         setTable(t)
+        setDataMsg('')
         setOpts((o) => ({ ...o, ...reconcile(o, t) }))
         setLoadMsg('')
       } catch (e) {
@@ -161,13 +170,79 @@ export default function App() {
       setLoadMsg(`Could not open folder: ${e.message}`)
     }
   }
+  const setEditsFor = (id, table) => {
+    const next = new Map(editsRef.current)
+    if (table) next.set(id, table)
+    else next.delete(id)
+    editsRef.current = next
+    setEdits(next)
+  }
   const reload = async () => {
+    setEditsFor(selected, null)
     if (folder) {
       const sources = await scanDirectory(folder.handle)
       adoptFolder({ ...folder, sources })
       if (sources.length && !sources.some((s) => s.id === selected)) setSelected(sources[0].id)
     }
     setReloadTick((n) => n + 1)
+  }
+  // --- editing the table (Data tab, and "Add as column" on formulas) ---
+  const commit = (next, optsFn) => {
+    setTable(next)
+    setEditsFor(selected, next)
+    if (optsFn) setOpts(optsFn)
+    setDataMsg('')
+  }
+  const dataActions = {
+    rename(from, to) {
+      try {
+        const next = renameColumn(table, from, to)
+        if (next !== table) commit(next, (o) => renameInOpts(o, from, to))
+        return true
+      } catch (e) {
+        setDataMsg(e.message)
+        return false
+      }
+    },
+    remove(name) {
+      if (table.names.length > 1) commit(removeColumn(table, name), (o) => dropFromOpts(o, name))
+    },
+    moveTo(name, index) {
+      const next = moveColumnTo(table, name, index)
+      if (next !== table) commit(next)
+    },
+    add(name, expr) {
+      try {
+        const made = addFormulaColumn(table, name, expr)
+        commit(made.table)
+        return made.name
+      } catch (e) {
+        setDataMsg(e.message)
+        return null
+      }
+    },
+    reset() {
+      const original = originals.current.get(selected)
+      if (!original) return
+      setEditsFor(selected, null)
+      setTable(original)
+      setOpts((o) => ({ ...o, ...reconcile(o, original) }))
+      setDataMsg('')
+    },
+    download() {
+      saveBlob(new Blob([toCsv(table)], { type: 'text/csv;charset=utf-8' }), editedFileName(table.name))
+    },
+  }
+  // A formula from the Plot tab becomes a column named after its own text; returns the name, or null
+  const addColumn = (expr) => {
+    try {
+      const made = addFormulaColumn(table, uniqueName(table, expr.trim()), expr)
+      commit(made.table)
+      return made.name
+    } catch (e) {
+      setLoadMsg(`Could not add the column: ${e.message}`)
+      return null
+    }
   }
   const onDrop = (e) => {
     setDragging(false)
@@ -219,7 +294,8 @@ export default function App() {
   const startResize = (e) => {
     e.preventDefault()
     const startX = e.clientX
-    const startW = sidebar.width
+    // the width on screen, which on a narrow window is less than the remembered one
+    const startW = e.currentTarget.previousElementSibling.offsetWidth
     const move = (ev) => {
       const width = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW + ev.clientX - startX))
       setSidebar({ width, collapsed: false })
@@ -306,7 +382,13 @@ export default function App() {
       >
         <div className="backdrop" onClick={() => setDrawer(false)} />
         <aside className="sidebar">
-          <ControlsTabs opts={opts} table={table} patch={patch} onFilterChange={onFilterChange} />
+          <ControlsTabs
+            opts={opts}
+            table={table}
+            patch={patch}
+            onFilterChange={onFilterChange}
+            addColumn={addColumn}
+          />
         </aside>
         <div
           className="resizer"
@@ -342,8 +424,17 @@ export default function App() {
                 onChip={(c) => patch(c.reset)}
               />
             </div>
-            {main === 'data' && table && <DataTable table={table} />}
-            {main === 'stats' && table && <StatsTable table={table} />}
+            {main === 'data' && table && (
+              <DataTable
+                table={table}
+                edited={edits.has(selected)}
+                message={dataMsg}
+                actions={dataActions}
+                view={tableView}
+                onView={setTableView}
+              />
+            )}
+            {main === 'stats' && table && <StatsTable table={table} view={tableView} onView={setTableView} />}
             {main !== 'plot' && !table && <p className="muted pad">No file loaded.</p>}
           </div>
         </main>

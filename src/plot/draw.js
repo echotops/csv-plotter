@@ -1,19 +1,13 @@
+import { rgba } from '../lib/color'
 import { fmtNum, fmtTime } from '../lib/data'
 import { autoRange, makeScale } from './axis'
 import { scaleTable } from './colormap'
 import { findHover, lowerBound } from './hover'
+import { fitColors } from './colorRange'
 import { drawMatrixBase, drawMatrixHover } from './matrix'
-import { drawCard, label, measure, TICK } from './text'
+import { AXIS_TITLE, drawCard, fitText, label, measure, TICK, TITLE } from './text'
 import { drawBox, drawHeatmap, drawViolin, heatmapCellAt } from './shapes'
 import { formatLinear, linearTicks, logTicks, timeTicks } from './ticks'
-
-const AXIS_TITLE = 12
-const TITLE = 15
-
-const rgba = (hex, a) => {
-  const n = parseInt(hex.slice(1), 16)
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
-}
 
 // --- ranges ---------------------------------------------------------------------------------------------
 
@@ -85,36 +79,43 @@ function axisTicks(axis, [lo, hi], target) {
 // --- layout ---------------------------------------------------------------------------------------------
 
 const COLORBAR_W = 14
+const ANGLED_LABEL = 110 // longest a slanted tick label may be, in px
 
 function computeGeometry(ctx, env, chart, w, h, ranges) {
-  const top = chart.title ? 44 : 14
+  const short = h < 280 // a squat window: give the title less room so the data keeps more
+  // bigger or smaller titles take (or give back) that much room from the plot
+  const labelGrow = chart.fonts.label - AXIS_TITLE
+  const top = chart.title ? (short ? 28 : 44) + chart.fonts.title - TITLE : 14
   const widest = (labels, size = TICK) => {
     let max = 0
     for (const l of labels) for (const line of String(l).split('\n')) max = Math.max(max, measure(ctx, env, line, size, '#000').w)
     return max
   }
-  const yTarget = (height) => Math.max(2, Math.floor(height / 46))
-  const xTarget = (width) => Math.max(2, Math.floor(width / (chart.x.type === 'time' ? 100 : 80)))
+  // how many labels fit: numbers need breathing room, but names (which are shortened or slanted to fit) only
+  // need about a line each, so none are dropped from a heatmap or group axis unless they really would collide
+  const yTarget = (height) => Math.max(3, Math.floor(height / (chart.y.ticks ? 16 : 46)))
+  const xSpacing = chart.x.angle ? 18 : chart.x.type === 'category' ? 40 : chart.x.type === 'time' ? 100 : 80
+  const xTarget = (width) => Math.max(2, Math.floor(width / xSpacing))
 
   const cb = chart.colorbar
   const cbTicks = cb && Number.isFinite(cb.cmin) && cb.cmax > cb.cmin ? linearTicks(cb.cmin, cb.cmax, 5) : null
   const cbLabels = cbTicks ? formatLinear(cbTicks.vals, cbTicks.step) : []
-  const cbMargin = cb ? 16 + COLORBAR_W + 8 + widest(cbLabels) + (cb.title ? 26 : 8) : 0
+  const cbMargin = cb ? 16 + COLORBAR_W + 8 + widest(cbLabels) + (cb.title ? 26 + labelGrow : 8) : 0
 
   let plotH = h - top - 56
   let yt = axisTicks(chart.y, ranges.y, yTarget(plotH))
   let y2t = chart.y2 ? axisTicks(chart.y2, ranges.y2, yTarget(plotH)) : null
-  const left = widest(yt.labels) + 12 + (chart.y.title ? 20 : 0) + 8
+  const left = widest(yt.labels) + 12 + (chart.y.title ? 20 + labelGrow : 0) + 8
   // the right axis (labels, then its title) comes first, with the color bar after it
   const y2LabelW = y2t ? widest(y2t.labels) : 0
-  const y2Block = y2t ? 8 + y2LabelW + (chart.y2.title ? 26 : 6) + 8 : 0
+  const y2Block = y2t ? 8 + y2LabelW + (chart.y2.title ? 26 + labelGrow : 6) + 8 : 0
   const right = y2Block + (cb ? cbMargin : 16)
   const plotW = w - left - right
   const xt = axisTicks(chart.x, ranges.x, xTarget(plotW))
   const angle = ((chart.x.angle || 0) * Math.PI) / 180
   const lines = Math.max(1, ...xt.labels.map((l) => String(l).split('\n').length))
-  const labelsH = angle ? widest(xt.labels) * Math.abs(Math.sin(angle)) + 12 : lines * 15 + 6
-  const bottom = labelsH + 8 + (chart.x.title ? 22 : 0) + 6
+  const labelsH = angle ? Math.min(ANGLED_LABEL, widest(xt.labels)) * Math.abs(Math.sin(angle)) + 12 : lines * 15 + 6
+  const bottom = labelsH + 8 + (chart.x.title ? 22 + labelGrow : 0) + 6
   plotH = h - top - bottom
   if (plotW < 30 || plotH < 30) return null
   yt = axisTicks(chart.y, ranges.y, yTarget(plotH))
@@ -432,13 +433,17 @@ function drawAxes(ctx, env, chart, geo) {
   if (geo.y2s)
     for (const [i, v] of ticks.y2.vals.entries())
       label(ctx, env, ticks.y2.labels[i], plot.x + plot.w + 8, geo.y2s.px(v), { color: c.font })
+  // names along a group or category axis are shortened to the room each one has
+  const slot = chart.x.ticks ? Math.max(24, plot.w / Math.max(1, ticks.x.vals.length) - 6) : Infinity
   for (const [i, v] of ticks.x.vals.entries()) {
     const x = geo.xs.px(v)
     const lines = String(ticks.x.labels[i]).split('\n')
     if (geo.angle) {
-      label(ctx, env, lines[0], x, plot.y + plot.h + 10, { color: c.font, align: 'right', rotate: geo.angle })
+      const short = fitText(ctx, env, lines[0], ANGLED_LABEL)
+      label(ctx, env, short, x, plot.y + plot.h + 10, { color: c.font, align: 'right', rotate: geo.angle })
       continue
     }
+    if (chart.x.ticks) lines[0] = fitText(ctx, env, lines[0], slot)
     lines.forEach((line, k) =>
       label(ctx, env, line, x, plot.y + plot.h + 14 + k * 14, {
         color: k ? c.muted : c.font,
@@ -447,19 +452,18 @@ function drawAxes(ctx, env, chart, geo) {
       }),
     )
   }
-  // titles
-  if (chart.title) label(ctx, env, chart.title, 12, 22, { size: TITLE, color: c.font, weight: 500 })
-  if (chart.x.title)
-    label(ctx, env, chart.x.title, plot.x + plot.w / 2, geo.height - 14, { size: AXIS_TITLE, color: c.font, align: 'center' })
-  if (chart.y.title)
-    label(ctx, env, chart.y.title, 14, plot.y + plot.h / 2, { size: AXIS_TITLE, color: c.font, align: 'center', rotate: -Math.PI / 2 })
-  if (chart.y2?.title)
-    label(ctx, env, chart.y2.title, plot.x + plot.w + 8 + geo.y2LabelW + 14, plot.y + plot.h / 2, {
-      size: AXIS_TITLE,
-      color: c.font,
-      align: 'center',
-      rotate: Math.PI / 2,
-    })
+  // titles, each shortened if it is longer than the space it runs along
+  const size = chart.fonts.label
+  const half = (size - AXIS_TITLE) / 2 // titles are centered on their line, so they move in by half the growth
+  const axisTitle = (text, x, y, room, rotate = 0) =>
+    label(ctx, env, fitText(ctx, env, text, room, size), x, y, { size, color: c.font, align: 'center', rotate })
+  if (chart.title) {
+    const titleSize = chart.fonts.title
+    label(ctx, env, fitText(ctx, env, chart.title, geo.width - 24, titleSize, 500), 12, plot.y / 2, { size: titleSize, color: c.font, weight: 500 })
+  }
+  if (chart.x.title) axisTitle(chart.x.title, plot.x + plot.w / 2, geo.height - 14 - half, plot.w)
+  if (chart.y.title) axisTitle(chart.y.title, 14 + half, plot.y + plot.h / 2, plot.h, -Math.PI / 2)
+  if (chart.y2?.title) axisTitle(chart.y2.title, plot.x + plot.w + 8 + geo.y2LabelW + 14 + half, plot.y + plot.h / 2, plot.h, Math.PI / 2)
 }
 
 function drawColorbar(ctx, env, chart, geo) {
@@ -477,8 +481,9 @@ function drawColorbar(ctx, env, chart, geo) {
   )
   if (colorbar.title) {
     const labelW = Math.max(0, ...cb.labels.map((l) => measure(ctx, env, l, TICK, c.font).w))
-    label(ctx, env, colorbar.title, cb.x + cb.w + 8 + labelW + 14, cb.y + cb.h / 2, {
-      size: AXIS_TITLE,
+    const size = chart.fonts.label
+    label(ctx, env, fitText(ctx, env, colorbar.title, cb.h, size), cb.x + cb.w + 8 + labelW + 14 + (size - AXIS_TITLE) / 2, cb.y + cb.h / 2, {
+      size,
       color: c.font,
       align: 'center',
       rotate: Math.PI / 2,
@@ -487,12 +492,19 @@ function drawColorbar(ctx, env, chart, geo) {
 }
 
 function drawLegend(ctx, env, chart, geo) {
-  const items = chart.series.filter((s) => s.inLegend)
-  if (!chart.legend || !items.length) return
+  const all = chart.series.filter((s) => s.inLegend)
+  if (!chart.legend || !all.length) return
   const c = chart.colors
-  const nameW = Math.max(...items.map((s) => measure(ctx, env, s.name, TICK, c.font).w))
+  // it stays inside the plot: long names are shortened, and rows that don't fit are summed up as "+ n more"
+  const room = Math.max(1, Math.floor((geo.plot.h - 24) / 18))
+  const items = all.length > room ? all.slice(0, Math.max(0, room - 1)) : all
+  const more = all.length - items.length
+  const maxName = Math.max(40, Math.min(geo.plot.w - 62, geo.plot.w * 0.75 - 46))
+  const names = items.map((s) => fitText(ctx, env, s.name, maxName))
+  if (more) names.push(`+ ${more} more`)
+  const nameW = Math.max(...names.map((n) => measure(ctx, env, n, TICK, c.font).w))
   const w = nameW + 46
-  const h = items.length * 18 + 8
+  const h = names.length * 18 + 8
   const x = geo.plot.x + geo.plot.w - w - 8
   const y = geo.plot.y + 8
   ctx.fillStyle = rgba(c.paper, 0.75)
@@ -524,8 +536,9 @@ function drawLegend(ctx, env, chart, geo) {
       }
     }
     ctx.globalAlpha = 1
-    label(ctx, env, s.name, x + 38, cy, { color: c.font })
+    label(ctx, env, names[i], x + 38, cy, { color: c.font })
   })
+  if (more) label(ctx, env, names[items.length], x + 38, y + 4 + items.length * 18 + 9, { color: c.muted })
   ctx.lineWidth = 1
 }
 
@@ -623,17 +636,23 @@ export function drawBase(ctx, chart, w, h, view, env) {
   ctx.fillStyle = c.paper
   ctx.fillRect(0, 0, w, h)
   const ranges = currentRanges(chart, view)
-  const geo = computeGeometry(ctx, env, chart, w, h, ranges)
-  if (!geo) return null
-  drawAxes(ctx, env, chart, geo)
+  // zoomed in (by hand or by typed axis limits): spread the colors over the values in view
+  const zoomed = ['x', 'y', 'y2'].some((k) => view[k] || chart[k]?.range)
+  const shown = zoomed ? fitColors(chart, ranges) : chart
+  const geo = computeGeometry(ctx, env, shown, w, h, ranges)
+  if (!geo) {
+    label(ctx, env, 'Make the window bigger to see the plot', w / 2, h / 2, { color: c.muted, align: 'center' })
+    return null
+  }
+  drawAxes(ctx, env, shown, geo)
   ctx.save()
   ctx.beginPath()
   ctx.rect(geo.plot.x, geo.plot.y, geo.plot.w, geo.plot.h)
   ctx.clip()
-  for (const s of chart.series) drawSeries(ctx, chart, s, geo, env)
+  for (const s of shown.series) drawSeries(ctx, shown, s, geo, env)
   ctx.restore()
-  drawColorbar(ctx, env, chart, geo)
-  drawLegend(ctx, env, chart, geo)
+  drawColorbar(ctx, env, shown, geo)
+  drawLegend(ctx, env, shown, geo)
   return { ...geo, hasY2: Boolean(geo.y2s), ranges }
 }
 
@@ -713,6 +732,64 @@ function drawZoomBox(ctx, chart, geo, box) {
   ctx.restore()
 }
 
+// The sound controls drawn on the plot: the scrubber (a line with a grip on the x axis) and, for a spectrogram,
+// the two frequency bars (with grips at the left). `sound` is { pos, band: [lo, hi] | null } in data units.
+function drawSound(ctx, chart, geo, sound) {
+  const { plot, xs, ys } = geo
+  const c = chart.colors
+  const bottom = plot.y + plot.h
+  const within = (v, a, b) => v >= a - 0.5 && v <= b + 0.5
+  // lines that show up on any colormap or trace: white (dark text on the light plot) edged with the paper
+  // color, with accent-colored grips, like the zoom box
+  const ink = chart.theme === 'Dark' ? '#ffffff' : c.font
+  const line = (x0, y0, x1, y1, width) => {
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.lineTo(x1, y1)
+    ctx.strokeStyle = c.paper
+    ctx.lineWidth = width + 2
+    ctx.stroke()
+    ctx.strokeStyle = ink
+    ctx.lineWidth = width
+    ctx.stroke()
+  }
+  const grip = (x, y, w, h) => {
+    ctx.beginPath()
+    ctx.roundRect(x, y, w, h, 3)
+    ctx.fillStyle = c.accent
+    ctx.fill()
+    ctx.strokeStyle = c.paper
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+  }
+  ctx.save()
+  for (const f of sound.band ?? []) {
+    const y = ys.px(f)
+    if (!within(y, plot.y, bottom)) continue
+    line(plot.x, y, plot.x + plot.w, y, 2)
+    grip(plot.x - 6, y - 4, 16, 8)
+  }
+  const x = xs.px(sound.pos)
+  if (within(x, plot.x, plot.x + plot.w)) {
+    line(x, plot.y, x, bottom, 1.5)
+    grip(x - 4, bottom - 8, 8, 16)
+  }
+  ctx.restore()
+}
+
+/** Which sound control is under the pointer: 'scrub', the 'lo' or 'hi' frequency bar, or null. */
+export function soundHit(geo, sound, x, y) {
+  const { plot, xs, ys } = geo
+  const bottom = plot.y + plot.h
+  if (Math.abs(x - xs.px(sound.pos)) <= 8 && y >= bottom - 12 && y <= bottom + 14) return 'scrub'
+  if (!sound.band || x < plot.x - 10 || x > plot.x + plot.w) return null
+  const [lo, hi] = sound.band.map((f) => ys.px(f))
+  const nearLo = Math.abs(y - lo) <= 6
+  const nearHi = Math.abs(y - hi) <= 6
+  if (nearLo && nearHi) return y < (lo + hi) / 2 ? 'hi' : 'lo' // bars almost touching: take the side pointed at
+  return nearHi ? 'hi' : nearLo ? 'lo' : null
+}
+
 /**
  * What changes as the mouse moves: the zoom box being dragged, or else the hover crosshair and readout.
  *
@@ -721,6 +798,7 @@ function drawZoomBox(ctx, chart, geo, box) {
 export function drawOverlay(ctx, chart, geo, ui, env) {
   if (!geo) return
   if (geo.matrix) return drawMatrixHover(ctx, env, chart, geo, ui.hover)
+  if (ui.sound) drawSound(ctx, chart, geo, ui.sound)
   if (ui.box) drawZoomBox(ctx, chart, geo, ui.box)
   else drawHover(ctx, env, chart, geo, ui.hover)
 }

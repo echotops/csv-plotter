@@ -1,12 +1,14 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { chartFromFigure } from '../plot/chart'
+import { SoundPlayer } from '../plot/player'
 import { CanvasPlot } from './CanvasPlot'
+import { SoundBar } from './SoundBar'
 
 /**
  * The plot plus a slim bar above it: chips for anything quietly altering the data (filter, normalization,
  * log axes, limits — click to remove) and the view controls. When a combination can't be drawn, the last
  * good plot stays on screen dimmed under a banner instead of vanishing, so a half-typed formula doesn't make
- * the whole view flicker blank.
+ * the whole view flicker blank. On time-based plots a Sound button adds a player that turns a trace into audio.
  */
 export function PlotView({ figure, visible, chips, onChip }) {
   const failed = Boolean(figure.message) || !figure.data.length
@@ -19,6 +21,22 @@ export function PlotView({ figure, visible, chips, onChip }) {
   const [mode, setMode] = useState('zoom')
   const view = useRef(null)
 
+  const [soundOn, setSoundOn] = useState(false)
+  const [player] = useState(() => new SoundPlayer())
+  const [track, setTrack] = useState(0)
+  const sound = chart?.sound ?? null
+  const playing = soundOn && sound
+  const chosen = sound ? Math.min(track, sound.traces.length - 1) : 0
+  const source = sound?.traces[chosen]
+  useEffect(() => {
+    if (playing && source) player.setSource({ ...source, unit: sound.unit })
+  }, [player, playing, source, sound])
+  // never play something that isn't on screen
+  useEffect(() => {
+    if (!playing || !visible) player.pause()
+  }, [player, playing, visible])
+  useEffect(() => () => player.dispose(), [player])
+
   return (
     <div className={failed && shown ? 'plot-wrap stale' : 'plot-wrap'}>
       <div className="plot-bar">
@@ -28,6 +46,16 @@ export function PlotView({ figure, visible, chips, onChip }) {
           </button>
         ))}
         <span className="plot-tools">
+          {sound && (
+            <button
+              className={soundOn ? 'btn small on' : 'btn small'}
+              aria-pressed={soundOn}
+              title="Play a trace as sound (X is taken to be seconds)"
+              onClick={() => setSoundOn((s) => !s)}
+            >
+              Sound
+            </button>
+          )}
           {zoomable && (
             <span className="seg" role="group" aria-label="Drag action">
               {[
@@ -57,7 +85,7 @@ export function PlotView({ figure, visible, chips, onChip }) {
           )}
           {zoomable && (
             <button
-              className="btn small reset-view"
+              className="btn small"
               title="Back to the full data range (double-clicking the plot does the same)"
               onClick={() => view.current?.reset()}
             >
@@ -67,9 +95,10 @@ export function PlotView({ figure, visible, chips, onChip }) {
         </span>
       </div>
       <div className="plot-area">
-        {chart && <CanvasPlot ref={view} chart={chart} mode={mode} active={visible} />}
+        {chart && <CanvasPlot ref={view} chart={chart} mode={mode} active={visible} sound={playing ? player : null} />}
         {figure.message && <div className="plot-message">{figure.message}</div>}
       </div>
+      {playing && <SoundBar player={player} sound={sound} track={chosen} onTrack={setTrack} />}
     </div>
   )
 }

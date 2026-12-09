@@ -1,126 +1,18 @@
-import { decimateIdx, finiteOnly, fmtCell, normalize, take } from './data'
+import { decimateIdx, finiteOnly, fmtCell, normalize, numericNames, take } from './data'
+import { applyScale, spectrogram, spectrum } from './fft'
 import { applyFilter, estimateFs, FilterError } from './filters'
-import { normalizeColor } from './color'
+import { normalizeColor, rgba } from './color'
+import { reverseStops, scaleStops } from '../plot/colormap'
+import { colorwayFor } from '../plot/theme'
 import { evaluateColumn } from './expression'
 import { AXIS2_KINDS, CUSTOM, FILTER_KINDS, INDEX, NONE } from './types'
 
-// Trace palettes. Dark: the accent blue plus the Tokyo-Night-style hues echotops already defines
-// (--tn_orange, --tn_green, --tn_purple, --tn_cyan, ...). Light: the same hues pushed darker so every
-// line keeps contrast against a white plot.
-const COLORWAYS = {
-  Dark: [
-    '#7c98ff',
-    '#f2a36f',
-    '#a8cd76',
-    '#b69bf1',
-    '#55b6d4',
-    '#ff8fab',
-    '#e6c76b',
-    '#9dd8fb',
-    '#6fdcc0',
-    '#c0c4d0',
-  ],
-  Light: [
-    '#3f58c9',
-    '#d9742c',
-    '#5f9a2a',
-    '#8a5fd0',
-    '#1f8fb0',
-    '#c24b72',
-    '#a8902a',
-    '#4f95c4',
-    '#27a283',
-    '#6b7186',
-  ],
-}
-
-export const colorwayFor = (theme) => COLORWAYS[theme] ?? COLORWAYS.Dark
-
-const stops = (colors) => colors.map((c, i) => [i / (colors.length - 1), c])
-const SCALES = {
-  Viridis: 'Viridis',
-  Cividis: 'Cividis',
-  RdBu: 'RdBu',
-  Jet: 'Jet',
-  Plasma: stops([
-    '#0d0887',
-    '#46039f',
-    '#7201a8',
-    '#9c179e',
-    '#bd3786',
-    '#d8576b',
-    '#ed7953',
-    '#fb9f3a',
-    '#fdca26',
-    '#f0f921',
-  ]),
-  Inferno: stops([
-    '#000004',
-    '#1b0c41',
-    '#4a0c6b',
-    '#781c6d',
-    '#a52c60',
-    '#cf4446',
-    '#ed6925',
-    '#fb9b06',
-    '#f7d13d',
-    '#fcffa4',
-  ]),
-  Magma: stops([
-    '#000004',
-    '#180f3d',
-    '#440f76',
-    '#721f81',
-    '#9e2f7f',
-    '#cd4071',
-    '#f1605d',
-    '#fd9567',
-    '#fec98d',
-    '#fcfdbf',
-  ]),
-  Turbo: stops([
-    '#30123b',
-    '#4662d7',
-    '#36aaf9',
-    '#1ae4b6',
-    '#72fe5e',
-    '#c7ef34',
-    '#faba39',
-    '#f66b19',
-    '#ca2a04',
-    '#7a0403',
-  ]),
-  Spectral: stops([
-    '#9e0142',
-    '#d53e4f',
-    '#f46d43',
-    '#fdae61',
-    '#fee08b',
-    '#e6f598',
-    '#abdda4',
-    '#66c2a5',
-    '#3288bd',
-    '#5e4fa2',
-  ]),
-}
-
-const colorscale = (name) => SCALES[name] ?? 'Viridis'
-// Plot chrome matches the page: the paper is the card color (--surface) so the plot sits flush in its card.
-export const THEME_COLORS = {
-  Dark: { paper: '#17181e', font: '#e6e7ec', muted: '#989aa5', grid: '#2a2c35', accent: '#7c98ff' },
-  Light: { paper: '#ffffff', font: '#1b1d24', muted: '#5d6070', grid: '#e3e6ee', accent: '#3f58c9' },
-}
-
-const rgba = (hex, a) => {
-  const n = parseInt(hex.slice(1), 16)
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
-}
-
+const colorscale = (name, reverse) => (reverse ? reverseStops(name) : scaleStops(name))
 // Timestamps stay as milliseconds since 1970; the canvas plot shows them as UTC, i.e. exactly what the file says.
 const xOut = (xi, px) => (xi.kind === 'cat' ? Array.from(px, (v) => xi.labels[v]) : px)
 
 // A trace's color is whatever the user picked for it, falling back to the palette slot it sits in.
-export const colorOf = (o, slot) =>
+const colorOf = (o, slot) =>
   normalizeColor(o.traces[slot]?.color ?? '') ?? colorwayFor(o.theme)[slot % colorwayFor(o.theme).length]
 
 const num = (s) => {
@@ -158,7 +50,8 @@ function activeTraces(table, o, notes) {
   o.traces.forEach((t, slot) => {
     if (t.hidden) return
     if (!t.col || t.col === NONE || !table.cols[t.col]) return
-    if (table.cols[t.col].kind === 'num') good.push({ slot, col: t.col, side: t.side, name: t.name?.trim() || t.col })
+    if (table.cols[t.col].kind === 'num')
+      good.push({ slot, col: t.col, side: t.side, name: t.name?.trim() || t.col, xcol: t.xcol || '' })
     else bad.push(t.col)
   })
   if (bad.length) notes.push('skipped non-numeric: ' + [...new Set(bad)].join(', '))
@@ -187,54 +80,21 @@ function revisionKey(o, tableName) {
     o.logy,
     o.norm,
     o.xlim.join(),
+    o.fftFs,
     o.ylim.join(),
-    o.traces.map((t) => `${t.col === CUSTOM ? 'ƒ' + t.expr : t.col}@${t.side}`).join(),
+    o.traces
+      .map((t) => `${t.col === CUSTOM ? 'ƒ' + t.expr : t.col}@${t.side}~${t.xcol === CUSTOM ? 'ƒ' + t.xexpr : (t.xcol ?? '')}`)
+      .join(),
   ].join('|')
 }
 
+// The layout every figure starts from; applyAxes adds titles, scale types and ranges.
 function baseLayout(o, tableName) {
-  const t = THEME_COLORS[o.theme]
-  const axis = { showgrid: o.grid, gridcolor: t.grid, zeroline: false, linecolor: t.grid, automargin: true }
-  // A dotted vertical crosshair that follows the cursor across the plot, next to the unified hover readout.
-  const spikes = {
-    showspikes: true,
-    spikemode: 'across',
-    spikethickness: 1,
-    spikedash: 'dot',
-    spikecolor: t.muted,
-  }
   return {
-    title: {
-      text: o.title || tableName,
-      x: 0.01,
-      xanchor: 'left',
-      y: 0.98,
-      yanchor: 'top',
-      font: { size: 15 },
-    },
-    paper_bgcolor: t.paper,
-    plot_bgcolor: t.paper,
-    hoverlabel: { bgcolor: t.paper, bordercolor: t.grid, font: { color: t.font } },
-    modebar: { bgcolor: 'rgba(0,0,0,0)', color: t.muted, activecolor: t.accent },
-    font: { color: t.font, size: 12 },
-    colorway: colorwayFor(o.theme),
-    margin: { l: 60, r: 30, t: 48, b: 56 },
-    // Inside the plot, top right, on a translucent card: a long list of traces never pushes the title or
-    // squeezes the plot, and it still appears in exported PNGs.
-    legend: {
-      orientation: 'v',
-      x: 0.99,
-      y: 0.99,
-      xanchor: 'right',
-      yanchor: 'top',
-      bgcolor: rgba(t.paper, 0.75),
-      bordercolor: t.grid,
-      borderwidth: 1,
-    },
+    title: { text: o.title || tableName },
     showlegend: o.legend,
-    xaxis: { ...axis, ...spikes },
-    yaxis: { ...axis },
-    hovermode: 'x unified',
+    xaxis: { showgrid: o.grid },
+    yaxis: {},
     uirevision: revisionKey(o, tableName),
   }
 }
@@ -247,7 +107,6 @@ function applyAxes(layout, o, x, xlabel, ylabel, ext) {
   if (x?.kind === 'time') xa.type = 'date'
   else if (x?.kind === 'cat') {
     xa.type = 'category'
-    xa.categoryorder = 'array'
     xa.categoryarray = x.labels
     xa.tickangle = -45
   } else if (o.logx) xa.type = 'log'
@@ -293,24 +152,34 @@ function buildXY(table, o, notes) {
     }
   }
   const data = []
-  const leftCols = []
-  const rightCols = []
+  // names as shown in the legend (a trace's custom name, else its column), for the auto axis titles
+  const leftNames = []
+  const rightNames = []
   const ext = newExtent()
-  for (const { slot, col, side, name } of series) {
+  for (const { slot, col, side, name, xcol } of series) {
+    // A trace may have an X column of its own (data taken on another timescale). It is drawn against the same
+    // axis, which still takes its scale, ticks and title from the main X; with a text main X there is no
+    // numeric scale to share, so the main X is used.
+    let sx = xi
+    if (xcol && xi.kind !== 'cat') {
+      const own = xValues(table, xcol)
+      if (own.kind === 'cat') notes.push(`${col}: X column '${xcol}' is text, using the main X axis`)
+      else sx = own
+    }
     const right = useRight && side === 'R'
-    ;(right ? rightCols : leftCols).push(col)
+    ;(right ? rightNames : leftNames).push(name)
     const color = colorOf(o, slot)
     const y = numCol(table, col)
     const keep = []
     for (let i = 0; i < table.n; i++) {
-      if (Number.isFinite(xi.vals[i]) && Number.isFinite(y[i]) && (!colorCol || Number.isFinite(colorCol[i])))
+      if (Number.isFinite(sx.vals[i]) && Number.isFinite(y[i]) && (!colorCol || Number.isFinite(colorCol[i])))
         keep.push(i)
     }
     if (!keep.length) {
       notes.push(`${col}: no valid points`)
       continue
     }
-    const x = Float64Array.from(keep, (i) => xi.vals[i])
+    const x = Float64Array.from(keep, (i) => sx.vals[i])
     const yy = normalize(
       Float64Array.from(keep, (i) => y[i]),
       o.norm,
@@ -319,7 +188,7 @@ function buildXY(table, o, notes) {
     let ys = yy
     if (filtering) {
       try {
-        const res = applyFilter(yy, o.filter, o.fp1, o.fp2, estimateFs(x, xi.kind))
+        const res = applyFilter(yy, o.filter, o.fp1, o.fp2, estimateFs(x, sx.kind))
         ys = res.y
         if (res.info) notes.push(`${col}: ${res.info}`)
       } catch (e) {
@@ -334,30 +203,29 @@ function buildXY(table, o, notes) {
     const py = take(ys, pts)
     grow(ext, x, ys)
     const xs = xOut(xi, px)
-    const gl = px.length > 2500 ? 'scattergl' : 'scatter'
     const axis = right ? 'y2' : 'y'
     if (o.kind === 'Scatter') {
       data.push({
-        type: 'scattergl',
+        type: 'scatter',
         mode: 'markers',
         x: xs,
         y: py,
         name: label,
         yaxis: axis,
+        opacity: o.alpha,
         marker: {
           size: o.ms * 1.6,
-          opacity: o.alpha,
           ...(colorCol
             ? {
                 color: take(
                   Float64Array.from(keep, (i) => colorCol[i]),
                   pts,
                 ),
-                colorscale: colorscale(o.cmap),
+                colorscale: colorscale(o.cmap, o.cmapReverse),
                 cmin,
                 cmax,
                 showscale: data.length === 0,
-                colorbar: { title: { text: o.colorBy } },
+                colorbar: { title: { text: o.colorName?.trim() || o.colorBy } },
               }
             : { color }),
         },
@@ -368,7 +236,7 @@ function buildXY(table, o, notes) {
       const rp = decimateIdx(x.length, o.maxPts, yy)
       const rx = take(x, rp)
       data.push({
-        type: gl,
+        type: 'scatter',
         mode: 'lines',
         x: xOut(xi, rx),
         y: take(yy, rp),
@@ -380,7 +248,7 @@ function buildXY(table, o, notes) {
       })
     }
     data.push({
-      type: gl,
+      type: 'scatter',
       x: xs,
       y: py,
       name: label,
@@ -388,7 +256,7 @@ function buildXY(table, o, notes) {
       opacity: o.alpha,
       mode: o.kind === 'Line + markers' ? 'lines+markers' : 'lines',
       line: { color, width: o.lw, shape: o.kind === 'Step' ? 'hv' : 'linear' },
-      marker: { size: o.ms * 1.4, color },
+      ...(o.kind === 'Line + markers' ? { marker: { size: o.ms * 1.4, color } } : {}),
       ...(o.kind === 'Area' ? { fill: 'tozeroy', fillcolor: rgba(color, o.alpha * 0.35) } : {}),
     })
   }
@@ -400,19 +268,11 @@ function buildXY(table, o, notes) {
     o,
     xi,
     o.x !== INDEX ? o.x : 'row index',
-    leftCols.length ? (leftCols.length === 1 ? leftCols[0] : 'value') + suffix : '',
+    leftNames.length ? (leftNames.length === 1 ? leftNames[0] : 'value') + suffix : '',
     ext,
   )
   if (useRight) {
-    layout.yaxis2 = {
-      overlaying: 'y',
-      side: 'right',
-      showgrid: false,
-      zeroline: false,
-      automargin: true,
-      title: { text: rightCols.join(', ') + suffix },
-      type: o.logy ? 'log' : 'linear',
-    }
+    layout.yaxis2 = { title: { text: rightNames.join(', ') + suffix }, type: o.logy ? 'log' : 'linear' }
   }
   if (colorCol) layout.showlegend = false
   return { data, layout, notes }
@@ -463,10 +323,10 @@ function buildBar(table, o, notes) {
   const layout = baseLayout(o, table.name)
   applyAxes(
     layout,
-    o,
+    { ...o, logx: false }, // bars sit at positions 0, 1, 2…, which have no log scale
     null,
     o.x !== INDEX ? o.x : 'row index',
-    series.length === 1 ? series[0].col : 'value',
+    series.length === 1 ? series[0].name : 'value',
     newExtent(),
   )
   Object.assign(layout.xaxis, {
@@ -475,7 +335,6 @@ function buildBar(table, o, notes) {
     ticktext: labels.filter((_, i) => i % step === 0),
     tickangle: -45,
   })
-  layout.barmode = 'group'
   return { data, layout, notes }
 }
 
@@ -523,7 +382,6 @@ function buildDist(table, o, notes) {
         marker: { color: colorOf(o, s.slot) },
       })
     }
-    layout.barmode = 'overlay'
     ylabel = o.density ? 'density' : 'count'
     ext.xmin = lo
     ext.xmax = hi
@@ -539,33 +397,30 @@ function buildDist(table, o, notes) {
               y: v,
               name: s.name,
               boxpoints: v.length <= 20000 ? 'outliers' : false,
-              marker: { color, size: 3 },
               line: { color },
             }
           : {
               type: 'violin',
               y: v,
               name: s.name,
-              points: false,
-              meanline: { visible: true },
               line: { color },
               fillcolor: rgba(color, 0.4),
             },
       )
     }
     xlabel = ''
-    layout.hovermode = 'closest'
   } else {
     for (const s of prepared) {
       const sorted = Float64Array.from(s.vals).sort()
       const idx = decimateIdx(sorted.length, o.maxPts)
       const ys = Float64Array.from({ length: sorted.length }, (_, i) => (i + 1) / sorted.length)
       data.push({
-        type: 'scattergl',
+        type: 'scatter',
         mode: 'lines',
         x: take(sorted, idx),
         y: take(ys, idx),
         name: s.name,
+        opacity: o.alpha,
         line: { shape: 'hv', color: colorOf(o, s.slot), width: o.lw },
       })
     }
@@ -573,12 +428,8 @@ function buildDist(table, o, notes) {
   }
   applyAxes(layout, o, null, xlabel, ylabel, ext)
   if (o.kind === 'Box' || o.kind === 'Violin') {
-    const horiz = layout
-    horiz.yaxis = {
-      ...layout.yaxis,
-      title: { text: o.ylabel || (prepared.length === 1 ? prepared[0].col : 'value') },
-    }
-    horiz.showlegend = false
+    layout.yaxis.title = { text: o.ylabel || (prepared.length === 1 ? prepared[0].name : 'value') }
+    layout.showlegend = false
   }
   return { data, layout, notes }
 }
@@ -615,9 +466,8 @@ function histogram2d(table, o, notes) {
     z[cy][cx] = (z[cy][cx] ?? 0) + 1
   }
   const layout = baseLayout(o, table.name)
-  applyAxes(layout, o, xi, o.x !== INDEX ? o.x : 'row index', series[0].col, newExtent())
+  applyAxes(layout, o, xi, o.x !== INDEX ? o.x : 'row index', series[0].name, newExtent())
   layout.showlegend = false
-  layout.hovermode = 'closest'
   return {
     data: [
       {
@@ -625,9 +475,8 @@ function histogram2d(table, o, notes) {
         z,
         x: Array.from({ length: b }, (_, i) => xlo + (i + 0.5) * xs),
         y: Array.from({ length: b }, (_, i) => ylo + (i + 0.5) * ys),
-        colorscale: colorscale(o.cmap),
+        colorscale: colorscale(o.cmap, o.cmapReverse),
         colorbar: { title: { text: 'count' } },
-        hoverongaps: false,
       },
     ],
     layout,
@@ -637,7 +486,7 @@ function histogram2d(table, o, notes) {
 
 function matrixColumns(table, o, notes, fallback) {
   const cols = [...new Set(activeTraces(table, o, notes).map((s) => s.col))]
-  return cols.length ? cols : table.names.filter((c) => table.cols[c].kind === 'num').slice(0, fallback)
+  return cols.length ? cols : numericNames(table).slice(0, fallback)
 }
 
 export function pairCorr(arrs) {
@@ -678,11 +527,11 @@ function buildCorr(table, o, notes) {
   if (cols.length > 40) cols = cols.slice(0, 40)
   const z = pairCorr(cols.map((c) => numCol(table, c)))
   const layout = baseLayout(o, table.name)
-  applyAxes(layout, o, null, '', '', newExtent())
+  // the axes are column names: typed limits mean nothing here
+  applyAxes(layout, { ...o, xlim: ['', ''], ylim: ['', ''] }, null, '', '', newExtent())
   Object.assign(layout.yaxis, { autorange: 'reversed', title: { text: '' } })
   Object.assign(layout.xaxis, { tickangle: -45, title: { text: '' } })
   layout.showlegend = false
-  layout.hovermode = 'closest'
   return {
     data: [
       {
@@ -692,11 +541,11 @@ function buildCorr(table, o, notes) {
         y: cols,
         zmin: -1,
         zmax: 1,
+        fixedscale: true,
         colorscale: 'RdBu',
         colorbar: { title: { text: 'correlation' } },
         xgap: 1,
-        ygap: 1,
-        ...(cols.length <= 12 ? { texttemplate: '%{z:.2f}', textfont: { size: 11 } } : {}),
+        ...(cols.length <= 12 ? { texttemplate: '%{z:.2f}' } : {}),
       },
     ],
     layout,
@@ -718,13 +567,10 @@ function buildMatrix(table, o, notes) {
   const pick = Int32Array.from(idx ? Array.from(idx, (k) => rows[k]) : rows)
   const layout = baseLayout(o, table.name)
   layout.showlegend = false
-  layout.hovermode = 'closest'
-  layout.dragmode = 'select'
   return {
     data: [
       {
         type: 'splom',
-        diagonal: { visible: false },
         dimensions: cols.map((c, k) => ({ label: c, values: take(arrs[k], pick) })),
         marker: {
           size: Math.max(o.ms, 2),
@@ -744,6 +590,144 @@ function buildMatrix(table, o, notes) {
   }
 }
 
+// --- Fourier analysis -----------------------------------------------------------------------------------
+
+const positive = (text) => {
+  const v = num(text ?? '')
+  return v > 0 ? v : null
+}
+
+const SCALE_LABELS = { Amplitude: 'amplitude', Power: 'power', dB: 'amplitude (dB)' }
+
+/**
+ * The valid samples of one trace, normalized and filtered like the other plots, and the sample rate to analyse
+ * them at: the typed one, else the median spacing of the X column (cycles per X unit; Hz when X is in seconds).
+ */
+function spectralSignal(table, o, col, xi, notes) {
+  const y = numCol(table, col)
+  const rows = []
+  for (let i = 0; i < table.n; i++) if (Number.isFinite(y[i])) rows.push(i)
+  if (rows.length < 4) {
+    notes.push(`${col}: not enough valid points for a spectrum`)
+    return null
+  }
+  if (rows.length < table.n) notes.push(`${col}: ${table.n - rows.length} blank cells dropped (the data is treated as evenly sampled)`)
+  const typed = positive(o.fftFs)
+  const fs = typed ?? (xi.kind === 'cat' ? 1 : estimateFs(Float64Array.from(rows, (i) => xi.vals[i]), xi.kind))
+  let values = normalize(Float64Array.from(rows, (i) => y[i]), o.norm)
+  if (o.filter !== 'None') {
+    try {
+      const res = applyFilter(values, o.filter, o.fp1, o.fp2, fs)
+      values = res.y
+      if (res.info) notes.push(`${col}: ${res.info}`)
+    } catch (e) {
+      if (!(e instanceof FilterError)) throw e
+      notes.push(`${col}: filter skipped (${e.message})`)
+    }
+  }
+  return { values, fs }
+}
+
+// Axis wording: Hz when the sample rate was typed in or X is a date column, otherwise "per X unit".
+function spectralUnits(o, xi) {
+  const hz = positive(o.fftFs) !== null || xi.kind === 'time'
+  return {
+    freq: hz ? 'frequency (Hz)' : o.x === INDEX ? 'frequency (cycles/sample)' : `frequency (1/${o.x === CUSTOM ? 'X' : o.x})`,
+    time: hz ? 'time (s)' : o.x === INDEX ? 'sample' : `time (${o.x === CUSTOM ? 'X' : o.x} units)`,
+  }
+}
+
+function buildSpectrum(table, o, notes) {
+  const series = activeTraces(table, o, notes)
+  if (!series.length) return empty(NOTHING(o))
+  const xi = xValues(table, o.x)
+  const data = []
+  const ext = newExtent()
+  for (const { slot, col, name } of series) {
+    const signal = spectralSignal(table, o, col, xi, notes)
+    if (!signal) continue
+    let sp
+    try {
+      sp = spectrum(signal.values, signal.fs, {
+        window: o.fftWindow,
+        detrend: o.fftDetrend,
+        welch: o.fftWelch,
+        seg: o.fftSeg,
+      })
+    } catch (e) {
+      notes.push(`${col}: ${e.message}`)
+      continue
+    }
+    let best = 1
+    for (let k = 2; k < sp.amp.length; k++) if (sp.amp[k] > sp.amp[best]) best = k
+    notes.push(`${col}: strongest peak at ${Number(sp.freq[best].toPrecision(5))} (amplitude ${Number(sp.amp[best].toPrecision(4))})`)
+    const y = applyScale(sp.amp, o.fftScale)
+    const pts = decimateIdx(y.length, o.maxPts, y)
+    const fx = take(sp.freq, pts)
+    const fy = take(y, pts)
+    grow(ext, fx, fy)
+    data.push({
+      type: 'scatter',
+      mode: 'lines',
+      x: fx,
+      y: fy,
+      name,
+      opacity: o.alpha,
+      line: { color: colorOf(o, slot), width: o.lw },
+    })
+  }
+  if (!data.length) return { ...empty('No valid points to analyse'), notes }
+  const units = spectralUnits(o, xi)
+  const layout = baseLayout(o, table.name)
+  applyAxes(layout, o, null, units.freq, SCALE_LABELS[o.fftScale] ?? 'amplitude', ext)
+  return { data, layout, notes }
+}
+
+function buildSpectrogram(table, o, notes) {
+  const series = activeTraces(table, o, notes)
+  if (!series.length) return empty(NOTHING(o))
+  if (series.length > 1) notes.push(`spectrogram of ${series[0].col} (it shows one trace)`)
+  const xi = xValues(table, o.x)
+  const signal = spectralSignal(table, o, series[0].col, xi, notes)
+  if (!signal) return { ...empty('Not enough valid points for a spectrogram'), notes }
+  let g
+  try {
+    g = spectrogram(signal.values, signal.fs, { window: o.fftWindow, detrend: o.fftDetrend, size: o.fftSeg })
+  } catch (e) {
+    return { ...empty(e.message), notes }
+  }
+  const rows = g.z.length
+  const frames = g.times.length
+  const flat = new Float64Array(rows * frames)
+  g.z.forEach((row, r) => flat.set(row, r * frames))
+  const scaled = applyScale(flat, o.fftScale)
+  let peak = -Infinity
+  for (let i = 0; i < scaled.length; i++) if (scaled[i] > peak) peak = scaled[i]
+  const z = Array.from({ length: rows }, (_, r) => Array.from(scaled.subarray(r * frames, (r + 1) * frames)))
+  const units = spectralUnits(o, xi)
+  const layout = baseLayout(o, table.name)
+  applyAxes(layout, o, null, units.time, units.freq, newExtent())
+  layout.showlegend = false
+  return {
+    data: [
+      {
+        type: 'heatmap',
+        z,
+        x: Array.from(g.times),
+        y: Array.from(g.freq),
+        colorscale: colorscale(o.cmap, o.cmapReverse),
+        // in dB, the colors cover the top 80 dB: a quieter floor would otherwise swallow the interesting part
+        zmin: o.fftScale === 'dB' ? peak - 80 : 0,
+        zmax: peak,
+        ...(o.fftScale === 'dB' ? { maxspan: 80 } : {}),
+        colorbar: { title: { text: SCALE_LABELS[o.fftScale] ?? 'amplitude' } },
+      },
+    ],
+    layout,
+    notes,
+  }
+}
+
 /**
  * Turn the formula X axis / formula traces into ordinary derived columns. Each formula's column is named
  * after its own text, so legends and axis titles read "chamber_psi - tank_psi" with no extra plumbing, and
@@ -753,7 +737,8 @@ function buildMatrix(table, o, notes) {
  * @returns {{ table: object, opts: object }} The table with derived columns added, and opts pointing at them
  */
 function resolveFormulas(table, o, notes) {
-  const usesFormula = o.x === CUSTOM || o.traces.some((t) => t.col === CUSTOM)
+  const usesFormula =
+    o.x === CUSTOM || o.colorBy === CUSTOM || o.traces.some((t) => t.col === CUSTOM || t.xcol === CUSTOM)
   if (!usesFormula) return { table, opts: o }
 
   const derived = { ...table, names: [...table.names], cols: { ...table.cols } }
@@ -775,11 +760,99 @@ function resolveFormulas(table, o, notes) {
   }
 
   const x = o.x === CUSTOM ? (resolve(o.xExpr, 'X') ?? INDEX) : o.x
-  const traces = o.traces.map((t) =>
-    t.col === CUSTOM && !t.hidden ? { ...t, col: resolve(t.expr, 'Trace') ?? NONE } : t,
-  )
+  const colorBy = o.colorBy === CUSTOM ? (resolve(o.colorExpr ?? '', 'Color') ?? NONE) : o.colorBy
+  const traces = o.traces.map((t) => {
+    if (t.hidden) return t
+    const next = { ...t }
+    if (t.col === CUSTOM) next.col = resolve(t.expr, 'Trace') ?? NONE
+    if (t.xcol === CUSTOM) next.xcol = resolve(t.xexpr ?? '', 'Trace X') ?? ''
+    return next
+  })
 
-  return { table: derived, opts: { ...o, x, traces } }
+  return { table: derived, opts: { ...o, x, colorBy, traces } }
+}
+
+// --- sound ----------------------------------------------------------------------------------------------
+
+// the plots whose x axis is time, so that a trace can be heard
+const SOUND_KINDS = ['Line', 'Line + markers', 'Step', 'Area', 'Scatter', 'Spectrogram']
+
+const tableIds = new WeakMap()
+let nextTableId = 0
+const tableId = (table) => {
+  if (!tableIds.has(table)) tableIds.set(table, ++nextTableId)
+  return tableIds.get(table)
+}
+
+// every sample of one trace against its X (not the thinned points drawn), normalized and filtered like the plot
+function soundSignal(table, o, { col, xcol }, xi) {
+  const own = xcol ? xValues(table, xcol) : xi
+  const sx = own.kind === 'cat' ? xi : own
+  const y = numCol(table, col)
+  const keep = []
+  for (let i = 0; i < table.n; i++) if (Number.isFinite(sx.vals[i]) && Number.isFinite(y[i])) keep.push(i)
+  for (let k = 1; k < keep.length; k++) {
+    if (sx.vals[keep[k]] < sx.vals[keep[k - 1]]) {
+      keep.sort((a, b) => sx.vals[a] - sx.vals[b])
+      break
+    }
+  }
+  const t = Float64Array.from(keep, (i) => sx.vals[i])
+  let values = normalize(Float64Array.from(keep, (i) => y[i]), o.norm)
+  if (o.filter !== 'None' && FILTER_KINDS.includes(o.kind)) {
+    try {
+      values = applyFilter(values, o.filter, o.fp1, o.fp2, estimateFs(t, sx.kind)).y
+    } catch (e) {
+      if (!(e instanceof FilterError)) throw e // the plot already says why the filter was skipped
+    }
+  }
+  return { t, y: values }
+}
+
+/**
+ * What can be played for a figure: one entry per trace, each loading its samples only when asked. `key` changes
+ * whenever the samples would (so a theme or color change doesn't restart playback), and `unit` is how many x
+ * units make a second (X is taken to be seconds; date axes are in milliseconds).
+ */
+function soundOf(rawTable, table, o, rawOpts) {
+  if (!SOUND_KINDS.includes(o.kind)) return null
+  const series = activeTraces(table, o, [])
+  const xi = xValues(table, o.x)
+  const spectral = o.kind === 'Spectrogram'
+  if (!series.length || (!spectral && xi.kind === 'cat')) return null
+  const keyOf = (slot) => {
+    const t = rawOpts.traces[slot]
+    return JSON.stringify([
+      tableId(rawTable),
+      o.kind === 'Spectrogram',
+      t.col,
+      t.expr,
+      t.xcol,
+      t.xexpr,
+      rawOpts.x,
+      rawOpts.xExpr,
+      o.norm,
+      o.filter,
+      o.fp1,
+      o.fp2,
+      spectral && o.fftFs,
+    ])
+  }
+  return {
+    spectral,
+    unit: !spectral && xi.kind === 'time' ? 1000 : 1,
+    traces: (spectral ? series.slice(0, 1) : series).map((s) => ({
+      name: s.name,
+      key: keyOf(s.slot),
+      load: () => {
+        if (!spectral) return soundSignal(table, o, s, xi)
+        // the spectrogram's time axis counts from the first sample at the analysis rate: so does its sound
+        const signal = spectralSignal(table, o, s.col, xi, [])
+        if (!signal) return { t: new Float64Array(0), y: new Float64Array(0) }
+        return { t: Float64Array.from(signal.values, (_, i) => i / signal.fs), y: signal.values }
+      },
+    })),
+  }
 }
 
 export function buildFigure(rawTable, rawOpts) {
@@ -793,10 +866,13 @@ export function buildFigure(rawTable, rawOpts) {
   else if (['Histogram', 'Box', 'Violin', 'ECDF'].includes(o.kind)) fig = buildDist(table, o, notes)
   else if (o.kind === '2D histogram') fig = histogram2d(table, o, notes)
   else if (o.kind === 'Correlation heatmap') fig = buildCorr(table, o, notes)
+  else if (o.kind === 'Spectrum') fig = buildSpectrum(table, o, notes)
+  else if (o.kind === 'Spectrogram') fig = buildSpectrogram(table, o, notes)
   else fig = buildMatrix(table, o, notes)
   // A trace that only failed because of its formula should say so, not just "add a trace".
   const formulaError = notes.find((n) => /^Trace formula:/.test(n)) ?? notes.find((n) => /formula:/.test(n))
   if (fig.message && formulaError) fig.message = formulaError
 
-  return { ...fig, notes, kind: o.kind, theme: o.theme }
+  const sound = fig.message ? null : soundOf(rawTable, table, o, rawOpts)
+  return { ...fig, notes, kind: o.kind, theme: o.theme, fonts: { title: o.titleSize, label: o.labelSize }, sound }
 }

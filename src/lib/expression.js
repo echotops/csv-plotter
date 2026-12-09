@@ -99,7 +99,7 @@ function tokenize(input) {
     if (/[a-zA-Z_]/.test(c)) {
       const start = i
       while (i < input.length && /[a-zA-Z_0-9]/.test(input[i])) i++
-      tokens.push({ type: 'ident', name: input.slice(start, i) })
+      tokens.push({ type: 'ident', name: input.slice(start, i), start, end: i })
       continue
     }
 
@@ -110,7 +110,7 @@ function tokenize(input) {
       const name = input.slice(i + 1, end).trim()
       if (!name) throw new Error('Empty column name')
 
-      tokens.push({ type: 'ident', name, quoted: true })
+      tokens.push({ type: 'ident', name, quoted: true, start: i, end: end + 1 })
       i = end + 1
       continue
     }
@@ -405,4 +405,34 @@ export function checkExpression(table, input) {
   } catch (error) {
     return error.message
   }
+}
+
+/**
+ * Rewrite a formula so it refers to a renamed column. Matching follows the formula's own lookup (exact name,
+ * else case-insensitive); function names and numbers are left alone, and a name that needs brackets gets them.
+ * A formula that doesn't parse is returned unchanged.
+ *
+ * @param {string} input - The formula
+ * @param {string} from - The column's old name
+ * @param {string} to - Its new name
+ * @returns {string} The rewritten formula
+ */
+export function renameColumnInExpression(input, from, to) {
+  let tokens
+  try {
+    tokens = tokenize(input)
+  } catch {
+    return input
+  }
+  const ref = /^[A-Za-z_]\w*$/.test(to) ? to : `[${to}]`
+  const lower = from.toLowerCase()
+  let out = ''
+  let at = 0
+  tokens.forEach((t, k) => {
+    if (t.type !== 'ident' || tokens[k + 1]?.type === '(') return // a function call, not a column
+    if (t.name !== from && t.name.toLowerCase() !== lower) return
+    out += input.slice(at, t.start) + ref
+    at = t.end
+  })
+  return out + input.slice(at)
 }

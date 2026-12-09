@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeColor, toRgbText } from './color'
+import { normalizeColor, rgba } from './color'
 
 describe('normalizeColor', () => {
   it('accepts hex in all its usual spellings', () => {
@@ -35,9 +35,11 @@ describe('normalizeColor', () => {
       expect(normalizeColor(bad), bad).toBeNull()
     }
   })
+})
 
-  it('round-trips through rgb text', () => {
-    expect(toRgbText('#2ca02c')).toBe('rgb(44, 160, 44)')
-    expect(normalizeColor(toRgbText('#d62728'))).toBe('#d62728')
+describe('rgba', () => {
+  it('adds an opacity to a hex color', () => {
+    expect(rgba('#2ca02c', 0.5)).toBe('rgba(44, 160, 44, 0.5)')
+    expect(rgba('#000000', 1)).toBe('rgba(0, 0, 0, 1)')
   })
 })

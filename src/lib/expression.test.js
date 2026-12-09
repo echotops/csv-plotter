@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseCsv } from './csv'
-import { checkExpression, compileExpression, evaluateColumn } from './expression'
+import { checkExpression, compileExpression, evaluateColumn, renameColumnInExpression } from './expression'
 
 const table = parseCsv(
   [
@@ -155,5 +155,27 @@ describe('evaluateColumn caching', () => {
     const out = evaluateColumn(big, 'sin(a * 1e-3) * b + sqrt(abs(a - b))')
     expect(performance.now() - t0).toBeLessThan(2000)
     expect(out[10]).toBeCloseTo(Math.sin(0.01) * 2 + Math.sqrt(8), 12)
+  })
+})
+
+describe('renameColumnInExpression', () => {
+  it('renames plain and bracketed references, keeping the rest of the text', () => {
+    expect(renameColumnInExpression('chamber_psi - tank_psi', 'chamber_psi', 'pc')).toBe('pc - tank_psi')
+    expect(renameColumnInExpression('[sensor A] * 2 + sensor_a', 'sensor A', 'volts')).toBe('volts * 2 + sensor_a')
+    expect(renameColumnInExpression('1e3 * TIME_MS / (time_ms + 1)', 'TIME_MS', 't')).toBe('1e3 * t / (t + 1)')
+  })
+  it('matches case-insensitively, like the formula lookup does', () => {
+    expect(renameColumnInExpression('CHAMBER_PSI + 1', 'chamber_psi', 'pc')).toBe('pc + 1')
+  })
+  it('brackets a new name that is not a plain identifier', () => {
+    expect(renameColumnInExpression('a + b', 'a', 'pressure (psi)')).toBe('[pressure (psi)] + b')
+  })
+  it('leaves function names and unrelated text alone', () => {
+    expect(renameColumnInExpression('sqrt(e) + pi', 'sqrt', 'x')).toBe('sqrt(e) + pi')
+    expect(renameColumnInExpression('sin(sin) + 1', 'sin', 'x')).toBe('sin(x) + 1')
+  })
+  it('returns a formula that does not parse unchanged', () => {
+    expect(renameColumnInExpression('a + $', 'a', 'b')).toBe('a + $')
+    expect(renameColumnInExpression('', 'a', 'b')).toBe('')
   })
 })

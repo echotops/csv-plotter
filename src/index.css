@@ -12,6 +12,9 @@
   --border: #34363f;
   --error: #e05252;
   --stripe: #1c1d24;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.4); /* everything that floats: menus, panels, suggestions */
+  --tint: color-mix(in srgb, var(--accent) 18%, transparent); /* the fill of anything switched on or selected */
+  --tab-hover: color-mix(in srgb, var(--surface) 55%, transparent);
   --radius-lg: 20px;
   --radius-md: 10px;
   --radius-sm: 6px;
@@ -29,10 +32,16 @@
   --border: #d3d7e0;
   --error: #d23c3c;
   --stripe: #f5f6fa;
+  --shadow: 0 8px 24px rgba(27, 29, 36, 0.14);
   color-scheme: light;
 }
 
 * { box-sizing: border-box; }
+
+/* one keyboard focus ring for every control (text boxes and drop-downs light their border instead) */
+button:focus-visible, summary:focus-visible, input[type='checkbox']:focus-visible, input[type='color']:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 
 html, body, #root { height: 100%; margin: 0; }
 
@@ -50,21 +59,22 @@ body {
 .strong { font-weight: 600; }
 
 /* top bar: quiet text controls, accent on hover (like the "← Back to Software" link) */
-.topbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.folder { font-size: 12px; }
-.theme-toggle { margin-left: auto; }
+.topbar { display: flex; align-items: center; gap: 8px; }
+.folder { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-toggle { margin-left: auto; flex: none; }
 .menu-btn { display: none; }
 
-.file-menu { position: relative; }
-.file-chip { display: flex; align-items: center; gap: 8px; color: var(--primary); max-width: min(60vw, 460px); }
+/* the chip gives way (its name shortens) so the top bar stays one line at any width */
+.file-menu { position: relative; min-width: 0; }
+.file-chip { display: flex; align-items: center; gap: 8px; color: var(--primary); max-width: min(100%, 460px); }
 .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(420px, 90vw);
-  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px; max-height: calc(100vh - 70px); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow);
 }
-.file-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; }
+.file-list { max-height: 260px; min-height: 40px; flex-shrink: 1; overflow-y: auto; display: flex; flex-direction: column; }
 .file-item {
   font: inherit; text-align: left; color: var(--secondary); background: none; border: none; cursor: pointer;
   padding: 6px 8px; border-radius: var(--radius-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -76,10 +86,10 @@ body {
 /* Sidebar and main are each a column: a tab strip sitting on the page background, then a rounded surface
    card. The active tab takes the card's own color and is curved into it (the two flares at its base), so it
    reads as a folder tab attached to the card rather than a button above it. */
-.body { flex: 1; min-height: 0; display: flex; gap: 10px; }
+.body { position: relative; flex: 1; min-height: 0; display: flex; }
 .sidebar, .main { display: flex; flex-direction: column; min-height: 0; }
-.body { position: relative; gap: 0; }
-.sidebar { width: var(--sidebar-w, 392px); flex: none; }
+/* the remembered width, but never so wide that the plot is squeezed on a smaller window */
+.sidebar { width: min(var(--sidebar-w, 392px), 46vw); flex: none; }
 .main { flex: 1; min-width: 0; }
 .body.sidebar-collapsed .sidebar { display: none; }
 .backdrop { display: none; }
@@ -96,12 +106,16 @@ body {
   position: absolute; top: 50%; left: -7px; width: 24px; height: 24px; transform: translateY(-50%); z-index: 2;
   display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; cursor: pointer;
   font: inherit; color: var(--secondary); background: var(--surface); border: 1px solid var(--border); border-radius: 50%;
-  opacity: 0; transition: opacity 0.2s ease, color var(--fade) ease, border-color var(--fade) ease;
+  opacity: 0; transition: opacity var(--fade) ease, color var(--fade) ease, border-color var(--fade) ease;
 }
 .resizer:hover .collapse, .body.sidebar-collapsed .collapse, .collapse:focus-visible { opacity: 1; }
 .collapse:hover { color: var(--accent); border-color: var(--accent); }
+/* collapsed, the divider becomes a gutter wide enough to hold the button, so it never sits over the plot or text */
+.body.sidebar-collapsed .resizer { width: 28px; }
+.body.sidebar-collapsed .resizer::after { display: none; }
+.body.sidebar-collapsed .collapse { left: -4px; }
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing .plot { pointer-events: none; }
+body.resizing .canvas-wrap { pointer-events: none; }
 
 .tabs { display: flex; align-items: flex-end; gap: 4px; padding: 0; }
 .tab {
@@ -109,7 +123,16 @@ body.resizing .plot { pointer-events: none; }
   color: var(--secondary); padding: 9px 20px 8px; border-radius: 12px 12px 0 0;
   transition: color var(--fade) ease, background-color var(--fade) ease;
 }
-.tab:hover:not(.active) { color: var(--accent); background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.tab:hover:not(.active) { color: var(--accent); background: var(--tab-hover); }
+/* Under an unselected first tab the card's corner is rounded, which would leave a notch below the tab's square
+   edge when hovered: fill that notch with the same hover color (a square with the card's corner cut out). */
+.tab:first-child:not(.active)::after {
+  content: ''; position: absolute; left: 0; top: 100%; width: var(--radius-lg); height: var(--radius-lg); pointer-events: none;
+  background: transparent; transition: background-color var(--fade) ease;
+  -webkit-mask: radial-gradient(circle at 100% 100%, transparent calc(var(--radius-lg) - 0.5px), #000 var(--radius-lg));
+  mask: radial-gradient(circle at 100% 100%, transparent calc(var(--radius-lg) - 0.5px), #000 var(--radius-lg));
+}
+.tab:first-child:not(.active):hover::after { background: var(--tab-hover); }
 .tab.active { background: var(--surface); color: var(--primary); font-weight: 600; z-index: 1; }
 .tab.active::before, .tab.active::after {
   content: ''; position: absolute; bottom: 0; width: 12px; height: 12px; pointer-events: none;
@@ -126,6 +149,9 @@ body.resizing .plot { pointer-events: none; }
   background: var(--surface); border-radius: 0 var(--radius-lg) var(--radius-lg) var(--radius-lg);
 }
 .tab-card.scroll { display: block; overflow-y: auto; }
+/* the card's top left corner is square only under the first tab, which runs straight down into it; with any
+   other tab chosen there is nothing above that corner, so it is rounded like the rest */
+.tabs:has(.tab.active:not(:first-child)) + .tab-card { border-top-left-radius: var(--radius-lg); }
 .view { flex: 1; min-height: 0; display: flex; }
 .view[hidden] { display: none; }
 
@@ -147,14 +173,14 @@ select:disabled, input:disabled { opacity: 0.4; }
 
 .btn {
   font: inherit; color: var(--secondary); background: none; border: 1px solid var(--border);
-  border-radius: var(--radius-md); padding: 0 12px; height: 30px; cursor: pointer; user-select: none;
+  border-radius: var(--radius-md); padding: 0 12px; height: 30px; cursor: pointer; user-select: none; white-space: nowrap;
   transition: color var(--fade) ease, border-color var(--fade) ease, background-color var(--fade) ease;
 }
 .btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .btn.small { padding: 0 10px; height: 28px; }
 .btn.icon { width: 28px; padding: 0; flex: none; }
-.btn.icon.open { color: var(--accent); border-color: var(--accent); transform: none; }
+.btn.open { color: var(--accent); border-color: var(--accent); }
 
 .section { display: flex; flex-direction: column; gap: 8px; }
 .section + .section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
@@ -178,7 +204,12 @@ select:disabled, input:disabled { opacity: 0.4; }
 }
 .trace-more { display: flex; flex-direction: column; gap: 6px; padding-left: 24px; font-size: 12px; }
 .trace-more-row { display: flex; align-items: center; gap: 8px; }
-.trace-more-row > .muted { width: 38px; flex: none; }
+.trace-more-row > .muted { width: 46px; flex: none; }
+.trace-more select.trace-xcol { flex: 1; min-width: 0; }
+.trace-formula, .trace-xformula { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.trace-formula > .formula-block, .trace-xformula > .formula-block { align-self: stretch; }
+.trace-xformula { padding-left: 24px; }
+.add-col { align-self: flex-start; }
 .trace-more .trace-name { flex: 1; min-width: 0; }
 .grip {
   width: 16px; flex: none; padding: 0; border: none; background: none; cursor: grab; font: inherit; line-height: 1;
@@ -191,7 +222,7 @@ select:disabled, input:disabled { opacity: 0.4; }
 /* the swatch is both the trace's color key and its show/hide switch: filled = drawn, hollow ring = hidden */
 .swatch {
   width: 22px; height: 22px; flex: none; padding: 0; cursor: pointer; border-radius: 50%;
-  border: 2px solid var(--swatch); background: var(--swatch); transition: background-color 0.2s ease, transform 0.2s ease;
+  border: 2px solid var(--swatch); background: var(--swatch); transition: background-color var(--fade) ease, transform var(--fade) ease;
 }
 .swatch:hover { transform: scale(1.12); }
 .swatch[aria-pressed='false'] { background: transparent; }
@@ -203,12 +234,12 @@ select:disabled, input:disabled { opacity: 0.4; }
 }
 .color-picker:hover { border-color: var(--accent); }
 .color-picker::-webkit-color-swatch-wrapper { padding: 3px; }
-.color-picker::-webkit-color-swatch { border: none; border-radius: 6px; }
-.color-picker::-moz-color-swatch { border: none; border-radius: 6px; }
+.color-picker::-webkit-color-swatch { border: none; border-radius: var(--radius-sm); }
+.color-picker::-moz-color-swatch { border: none; border-radius: var(--radius-sm); }
 input[type="text"].color-text { width: 84px; flex: none; font-size: 12px; font-family: ui-monospace, monospace; padding: 0 7px; }
 
 /* formula boxes: a red border (vector-fields' .input-error) when the text doesn't parse, kept on focus too */
-.formula-block { display: flex; flex-direction: column; gap: 3px; }
+.formula-block { position: relative; display: flex; flex-direction: column; gap: 3px; }
 input[type='text'].formula { font-family: ui-monospace, monospace; font-size: 12.5px; }
 input[type='text'].formula.input-error,
 input[type='text'].formula.input-error:hover:not(:disabled),
@@ -219,53 +250,103 @@ input[type='text'].formula.input-error:focus { border-color: var(--error); }
 .help summary { cursor: pointer; transition: color var(--fade) ease; }
 .help summary:hover { color: var(--accent); }
 .help p { margin: 6px 0; line-height: 1.5; }
-.help code { background: var(--stripe); border-radius: 4px; padding: 1px 5px; color: var(--primary); }
+.help code { background: var(--stripe); border-radius: var(--radius-sm); padding: 1px 5px; color: var(--primary); }
 
 .grid2 { display: grid; grid-template-columns: 1fr 96px; gap: 6px 10px; align-items: center; }
+.section-body { display: flex; flex-direction: column; gap: 8px; }
 .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .check { display: flex; align-items: center; gap: 6px; }
 input[type='checkbox'] { accent-color: var(--accent); }
-.limits {
-  display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 6px 8px; align-items: center;
-  border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px;
+.limits { display: grid; grid-template-columns: 14px 1fr auto 1fr; gap: 8px; align-items: center; }
+
+/* settings the current plot type ignores: folded away under a rule, each with where it does apply */
+.unused { border-top: 1px dashed var(--border); margin-top: 8px; padding-top: 12px; font-size: 12px; color: var(--secondary); }
+.unused summary { cursor: pointer; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; transition: color var(--fade) ease; }
+.unused summary:hover { color: var(--accent); }
+.unused-count { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--stripe); border: 1px solid var(--border); letter-spacing: 0; }
+.unused-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
+.unused-row + .unused-row { border-top: 1px solid var(--border); }
+.unused-name { color: var(--primary); }
+.unused-kinds { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.kind-link {
+  font: inherit; font-size: 11.5px; padding: 1px 8px; cursor: pointer; color: var(--secondary); background: none;
+  border: 1px solid var(--border); border-radius: 999px; transition: color var(--fade) ease, border-color var(--fade) ease;
 }
-.limits legend { font-size: 12px; color: var(--secondary); padding: 0 4px; }
+.kind-link:hover { color: var(--accent); border-color: var(--accent); }
 
 .plot-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .plot-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; min-height: 36px; }
-.plot-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.plot-tools { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .seg { display: inline-flex; }
 .seg .btn { border-radius: 0; }
-.seg .btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
-.seg .btn:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; border-left-width: 0; }
-.btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
+.seg .btn:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.seg .btn:last-child { border-radius: 0 var(--radius-md) var(--radius-md) 0; border-left-width: 0; }
+.btn.on { color: var(--accent); border-color: var(--accent); background: var(--tint); }
 .seg .btn.on:last-child { border-left-width: 1px; margin-left: -1px; }
 .chip {
-  font: inherit; font-size: 12px; cursor: pointer; color: var(--accent); background: var(--accent-dim);
-  background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid var(--accent);
+  font: inherit; font-size: 12px; cursor: pointer; color: var(--accent); background: var(--tint);
+  border: 1px solid var(--accent);
   border-radius: 999px; padding: 2px 10px; transition: background-color var(--fade) ease;
 }
 .chip:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 .plot-area { position: relative; flex: 1; min-height: 0; }
-.plot, .canvas-wrap { position: absolute; inset: 0; transition: opacity 0.3s ease; }
+.canvas-wrap { position: absolute; inset: 0; transition: opacity var(--fade) ease; }
 .canvas-wrap canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .plot-message {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--secondary); font-size: 16px; pointer-events: none; text-align: center; padding: 20px;
 }
 /* when the last good plot is still showing, the message becomes a banner over it */
-.plot-wrap.stale .plot, .plot-wrap.stale .canvas-wrap { opacity: 0.3; }
+.plot-wrap.stale .canvas-wrap { opacity: 0.3; }
 .plot-wrap.stale .plot-message {
   inset: 12px 12px auto 12px; justify-content: flex-start; font-size: 13px; color: var(--error);
   background: var(--surface); border: 1px solid var(--error); border-radius: var(--radius-md); padding: 8px 12px; text-align: left;
 }
 
-.table-wrap { flex: 1; overflow: auto; }
-table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-th, td { padding: 4px 12px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
-th { position: sticky; top: 0; background: var(--surface); color: var(--secondary); font-weight: 500; z-index: 1; }
-tbody tr:nth-child(even) { background: var(--stripe); }
+/* the sound player under the plot */
+.sound-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 12px 10px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.sound-bar .play { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 84px; }
+.sound-bar select.sound-trace { width: auto; max-width: 180px; height: 28px; }
+.speed { display: flex; align-items: center; gap: 8px; }
+.speed input[type='range'] { width: 150px; accent-color: var(--accent); }
+.speed-value { min-width: 38px; font-variant-numeric: tabular-nums; }
+.sound-readout { font-variant-numeric: tabular-nums; }
+.sound-error { color: var(--error); }
+
+/* Data and Stats tables. Lines and stripes follow the settings (classes on .table-wrap); a last, empty "fill"
+   column soaks up the spare width so the stripes and lines run to the right edge of the panel. */
+.table-wrap { flex: 1; overflow: auto; position: relative; }
+table { border-collapse: collapse; min-width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 12px; text-align: left; white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface); color: var(--secondary); font-weight: 500; z-index: 1; border-bottom: 1px solid var(--border); }
+.row-lines td { border-bottom: 1px solid var(--border); }
+.col-lines th, .col-lines td { border-right: 1px solid var(--border); }
+.col-lines .fill { border-right: 0; }
+.stripes tbody tr:nth-child(even) { background: var(--stripe); }
+th.fill, td.fill { width: 100%; padding: 0; }
 .rownum { color: var(--secondary); text-align: right; }
+
+/* settings gear and its panel */
+.table-settings { position: relative; margin-left: auto; }
+.table-settings .btn { display: inline-flex; align-items: center; justify-content: center; }
+.table-settings .btn svg { display: block; }
+.settings-pop {
+  position: absolute; z-index: 20; right: 0; top: 100%; margin-top: 4px; padding: 8px 12px; min-width: 190px;
+  display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; border-radius: var(--radius-md);
+  background: var(--surface); color: var(--primary); border: 1px solid var(--border); box-shadow: var(--shadow);
+}
+
+/* dragging a column heading: the column is tinted and a line marks where it will drop */
+th.column-head, td[data-col] { cursor: grab; }
+body.dragging-column, body.dragging-column * { cursor: grabbing !important; user-select: none; }
+th.moving { color: var(--accent); }
+.drag-band {
+  position: absolute; top: 0; pointer-events: none; z-index: 3; background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.drop-line {
+  position: absolute; top: 0; width: 3px; margin-left: -1px; pointer-events: none; z-index: 4; border-radius: 2px;
+  background: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
 
 .status {
   padding: 0 6px 8px; font-size: 12px; color: var(--secondary); display: flex; gap: 16px; white-space: nowrap;
@@ -280,33 +361,64 @@ tbody tr:nth-child(even) { background: var(--stripe); }
 
 /* narrow windows: the controls become a drawer that slides over the plot instead of stacking above it */
 @media (max-width: 900px) {
-  .menu-btn { display: inline-flex; align-items: center; }
+  .menu-btn { display: inline-flex; align-items: center; flex: none; }
+  .folder { display: none; }
   .resizer, .shortcuts { display: none; }
   .body.sidebar-collapsed .sidebar { display: flex; }
   .sidebar {
     position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: min(392px, 92vw); padding: 10px 0 10px 14px;
-    background: var(--background); transform: translateX(-105%); transition: transform 0.25s ease;
+    background: var(--background); transform: translateX(-105%); transition: transform var(--fade) ease;
   }
   .body.drawer-open .sidebar { transform: none; }
   .body.drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, 0.45); }
 }
+/* phones: the file menu spans the screen (hung from the chip it would run off the edge), and the table
+   toolbar drops its hint rather than showing a stub of it */
+@media (max-width: 600px) {
+  .popover { position: fixed; top: 52px; left: 14px; right: 14px; width: auto; }
+  .data-note { visibility: hidden; }
+}
 
 /* formula autocomplete: a small list right under the box (the formula block is the positioning context) */
-.formula-block { position: relative; }
 .suggest {
   position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 3px; list-style: none;
   max-height: 220px; overflow-y: auto; font-size: 12.5px; border-radius: var(--radius-md);
-  background: var(--surface); color: var(--primary); border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  background: var(--surface); color: var(--primary); border: 1px solid var(--border); box-shadow: var(--shadow);
 }
-.suggest li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-family: ui-monospace, monospace; }
-.suggest li.on { background: var(--accent-dim); }
+.suggest li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px; border-radius: var(--radius-sm); cursor: pointer; font-family: ui-monospace, monospace; }
+.suggest li.on { background: var(--tint); }
 
 /* While the theme switches (App adds .theme-fade for a moment), every element fades its colors over the same
-   time, including ones with no transition of their own and the SVG parts of the plot. */
+   time, including ones with no transition of their own. (The canvas plot cross-fades itself to match.) */
 .theme-fade,
 .theme-fade *,
 .theme-fade *::before,
 .theme-fade *::after {
   transition: background-color var(--fade) ease, color var(--fade) ease, border-color var(--fade) ease,
-    fill var(--fade) ease, stroke var(--fade) ease, outline-color var(--fade) ease !important;
+    fill var(--fade) ease, stroke var(--fade) ease, outline-color var(--fade) ease, box-shadow var(--fade) ease !important;
 }
+
+/* Data tab: a toolbar over the scrolling table, editable column headings with a remove button */
+.data-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.data-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+.data-note { font-size: 12px; margin-left: 4px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-column {
+  display: flex; flex-direction: column; gap: 8px; margin: 0 12px 8px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.add-column-buttons { display: flex; gap: 6px; }
+.data-error { margin: 0 12px 8px; color: var(--error); font-size: 12.5px; }
+.th-cell { display: flex; align-items: center; gap: 14px; }
+input.col-name {
+  font: inherit; font-weight: 600; color: var(--primary); background: transparent; height: auto; padding: 1px 4px;
+  margin: 0 -4px; border: 1px solid transparent; border-radius: var(--radius-sm); min-width: 0; width: auto;
+}
+input.col-name:hover:not(:focus) { border-color: var(--border); }
+input.col-name:focus { background: var(--background); border-color: var(--accent); outline: none; }
+.th-remove {
+  font: inherit; font-size: 10px; line-height: 1; padding: 2px 5px; color: var(--secondary); background: none;
+  border: 1px solid transparent; border-radius: var(--radius-sm); cursor: pointer; opacity: 0.45; transition: opacity var(--fade) ease;
+}
+th:hover .th-remove, th:focus-within .th-remove { opacity: 1; }
+.th-remove:hover:not(:disabled) { color: var(--error); border-color: var(--error); }
+.th-remove:disabled { opacity: 0.3; cursor: default; }

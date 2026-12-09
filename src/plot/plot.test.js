@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { parseCsv } from '../lib/csv'
 import { buildFigure } from '../lib/plots'
-import { DEFAULT_OPTS, NONE } from '../lib/types'
+import { COLORMAPS, DEFAULT_OPTS, NONE } from '../lib/types'
 import { autoRange, makeScale, panRange, subRange, zoomRange } from './axis'
 import { chartFromFigure } from './chart'
 import { sampleScale, scaleTable } from './colormap'
+import { fitColors } from './colorRange'
+import { currentRanges } from './draw'
 import { cssEase } from './ease'
 import { sameView, ViewHistory } from './history'
 import { findHover, isAscending, lowerBound, nearestIndex } from './hover'
@@ -418,5 +420,129 @@ describe('chartFromFigure: distributions, heatmaps and the matrix', () => {
     expect(c.labels).toEqual(['a', 'b', 'c'])
     expect(c.columns).toHaveLength(3)
     expect(c.columns[0]).toBeInstanceOf(Float64Array)
+  })
+})
+
+describe('Deep colormap', () => {
+  it('runs from pale yellow-green to dark purple and is offered in the menu', () => {
+    expect(COLORMAPS).toContain('Deep')
+    const fig = buildFigure(
+      parseCsv('t,a,b\n1,1,5\n2,2,4\n3,3,6', 'c.csv'),
+      { ...DEFAULT_OPTS, kind: 'Scatter', x: 't', traces: [{ col: 'a', side: 'L' }], colorBy: 'b', cmap: 'Deep' },
+    )
+    const stops = fig.data[0].marker.colorscale
+    expect(stops[0]).toEqual([0, '#fdfecc'])
+    expect(stops[stops.length - 1]).toEqual([1, '#281a2c'])
+    expect(sampleScale(stops, 0)).toBe('rgb(253, 254, 204)')
+    expect(sampleScale(stops, 1)).toBe('rgb(40, 26, 44)')
+  })
+})
+
+describe('colors follow the zoom', () => {
+  const rows = ['x,y,c']
+  for (let i = 0; i <= 100; i++) rows.push(`${i},${i % 10},${i * 2}`)
+  const table = parseCsv(rows.join('\n'), 'z.csv')
+  const scatter = chartFromFigure(
+    buildFigure(table, { ...DEFAULT_OPTS, kind: 'Scatter', x: 'x', traces: [{ col: 'y', side: 'L' }], colorBy: 'c' }),
+  )
+  const ranges = (x, y = [-1, 10]) => ({ x, y, y2: null })
+
+  it('spreads a colored scatter over the points in the window, in x and in y', () => {
+    const c = fitColors(scatter, ranges([20, 30]))
+    expect([c.colorbar.cmin, c.colorbar.cmax]).toEqual([40, 60])
+    expect([c.series[0].colors.cmin, c.series[0].colors.cmax]).toEqual([40, 60])
+    const band = fitColors(scatter, ranges([0, 100], [8.5, 9.5])) // only the points with y = 9
+    expect([band.colorbar.cmin, band.colorbar.cmax]).toEqual([18, 198])
+    expect([scatter.colorbar.cmin, scatter.colorbar.cmax]).toEqual([0, 200]) // the original is untouched
+  })
+
+  it('keeps the old colors when nothing is in view, and widens a single value', () => {
+    expect(fitColors(scatter, ranges([500, 600]))).toBe(scatter)
+    const one = fitColors(scatter, ranges([19.5, 20.5]))
+    expect([one.colorbar.cmin, one.colorbar.cmax]).toEqual([39.5, 40.5])
+  })
+
+  it('does the same for the cells of a 2D histogram, counting partly visible cells', () => {
+    const chart = chartFromFigure(
+      buildFigure(table, { ...DEFAULT_OPTS, kind: '2D histogram', x: 'x', traces: [{ col: 'c', side: 'L' }], bins: 4 }),
+    )
+    const grid = chart.series[0].grid
+    const cell = (c, r) => grid.z[r * grid.nx + c]
+    const x = [grid.xs[0] - grid.dx / 4, grid.xs[0] + grid.dx / 4]
+    const y = [grid.ys[0] - grid.dy / 4, grid.ys[0] + grid.dy / 4]
+    const c = fitColors(chart, { x, y, y2: null })
+    expect(c.colorbar.cmax).toBe(cell(0, 0) + 0.5) // one cell in view
+    expect(c.series[0].grid.cmin).toBe(cell(0, 0) - 0.5)
+  })
+
+  it('leaves the correlation heatmap on -1 to 1 and plain line plots alone', () => {
+    const corr = chartFromFigure(
+      buildFigure(table, { ...DEFAULT_OPTS, kind: 'Correlation heatmap', traces: [{ col: 'x', side: 'L' }, { col: 'c', side: 'L' }] }),
+    )
+    expect(fitColors(corr, { x: [-0.5, 0.5], y: [-0.5, 0.5], y2: null })).toBe(corr)
+    const line = chartFromFigure(buildFigure(table, { ...DEFAULT_OPTS, x: 'x', traces: [{ col: 'y', side: 'L' }] }))
+    expect(fitColors(line, ranges([20, 30]))).toBe(line)
+  })
+
+  it('keeps a decibel spectrogram within 80 dB of the loudest value in view', () => {
+    const tone = ['t,s']
+    for (let i = 0; i < 2048; i++) tone.push(`${i / 1000},${Math.sin(2 * Math.PI * 50 * (i / 1000))}`)
+    const chart = chartFromFigure(
+      buildFigure(parseCsv(tone.join('\n'), 'tone.csv'), { ...DEFAULT_OPTS, kind: 'Spectrogram', x: 't', traces: [{ col: 's', side: 'L' }], fftSeg: 256, fftScale: 'dB' }),
+    )
+    const all = fitColors(chart, { x: [0, 3], y: [0, 500], y2: null })
+    expect(all.colorbar.cmax - all.colorbar.cmin).toBeCloseTo(80, 9)
+    const quiet = fitColors(chart, { x: [0, 3], y: [300, 500], y2: null })
+    expect(quiet.colorbar.cmax).toBeLessThan(all.colorbar.cmax - 40) // the quiet region gets its own scale
+    expect(quiet.colorbar.cmax - quiet.colorbar.cmin).toBeLessThanOrEqual(80)
+  })
+})
+
+describe('reversed colormaps', () => {
+  const table = parseCsv('x,y,c\n1,1,5\n2,2,6\n3,3,7\n4,4,8', 'r.csv')
+  const scale = (o) =>
+    buildFigure(table, { ...DEFAULT_OPTS, kind: 'Scatter', x: 'x', traces: [{ col: 'y', side: 'L' }], colorBy: 'c', ...o })
+      .data[0].marker.colorscale
+
+  it('flips the ends and the positions of every colormap', () => {
+    for (const cmap of COLORMAPS) {
+      const normal = scale({ cmap })
+      const flipped = scale({ cmap, cmapReverse: true })
+      const channels = (c) => c.match(/\d+/g).map(Number)
+      for (const t of [0, 0.2, 0.5, 0.8, 1]) {
+        const want = channels(sampleScale(normal, 1 - t))
+        // within 1 of 255: computing 1 - t in floating point can round a channel the other way
+        channels(sampleScale(flipped, t)).forEach((v, i) => expect(Math.abs(v - want[i]), `${cmap} ${t}`).toBeLessThanOrEqual(1))
+      }
+      expect(flipped[0][0]).toBeCloseTo(0, 12)
+      expect(flipped[flipped.length - 1][0]).toBeCloseTo(1, 12)
+    }
+  })
+
+  it('applies to the 2D histogram and spectrogram, but not the correlation heatmap', () => {
+    const o = { ...DEFAULT_OPTS, cmap: 'Deep', cmapReverse: true, x: 'x', traces: [{ col: 'y', side: 'L' }, { col: 'c', side: 'L' }] }
+    for (const kind of ['2D histogram', 'Spectrogram']) {
+      expect(buildFigure(table, { ...o, kind }).data[0].colorscale[0][1], kind).toBe('#281a2c')
+    }
+    expect(buildFigure(table, { ...o, kind: 'Correlation heatmap' }).data[0].colorscale).toBe('RdBu')
+  })
+
+  it('leaves the stored colormaps untouched', () => {
+    const before = scale({ cmap: 'Plasma' }).map((s) => [...s])
+    scale({ cmap: 'Plasma', cmapReverse: true })
+    expect(scale({ cmap: 'Plasma' })).toEqual(before)
+  })
+})
+
+describe('heatmap axes', () => {
+  it('fit the cells exactly, with no padding above or below', () => {
+    const table = parseCsv('a,b\n1,2\n2,4\n3,6\n4,9', 'h.csv')
+    const chart = chartFromFigure(
+      buildFigure(table, { ...DEFAULT_OPTS, kind: '2D histogram', x: 'a', traces: [{ col: 'b', side: 'L' }], bins: 4 }),
+    )
+    expect(chart.y.margin).toBe(0)
+    const { y } = currentRanges(chart, {})
+    expect(y[0]).toBeCloseTo(2, 9)
+    expect(y[1]).toBeCloseTo(9, 9)
   })
 })

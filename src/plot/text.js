@@ -3,8 +3,10 @@ import { splitRuns } from './math'
 // Text on the canvas: labels made of ordinary text and typeset $...$ math.
 
 export const TICK = 12
+export const AXIS_TITLE = 12
+export const TITLE = 15
 
-export const fontOf = (env, size, weight = 400) => `${weight} ${size}px ${env.font}`
+const fontOf = (env, size, weight = 400) => `${weight} ${size}px ${env.font}`
 
 // A label becomes runs of ordinary text and typeset math, each with its width; a math run that isn't ready yet
 // (or failed to load) is drawn as its plain TeX.
@@ -24,6 +26,25 @@ function runsOf(ctx, env, text, size, color, weight = 400) {
 export function measure(ctx, env, text, size, color) {
   const runs = runsOf(ctx, env, text, size, color)
   return { w: runs.reduce((sum, r) => sum + r.w, 0), h: Math.max(size, ...runs.map((r) => r.h)) }
+}
+
+/**
+ * `text` if it fits in `maxWidth` pixels at that size, else shortened with an ellipsis. Labels with typeset math
+ * are left whole (cutting TeX in half would garble it).
+ */
+export function fitText(ctx, env, text, maxWidth, size = TICK, weight = 400) {
+  const full = String(text)
+  if (splitRuns(full).some((r) => r.tex !== undefined)) return full
+  ctx.font = fontOf(env, size, weight)
+  if (ctx.measureText(full).width <= maxWidth) return full
+  let lo = 0
+  let hi = full.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (ctx.measureText(`${full.slice(0, mid).trimEnd()}…`).width <= maxWidth) lo = mid
+    else hi = mid - 1
+  }
+  return `${full.slice(0, lo).trimEnd()}…`
 }
 
 // Draws a label anchored at (x, y); `align` is the horizontal anchor, and the text is vertically centered.
@@ -52,7 +73,10 @@ export function label(ctx, env, text, x, y, { size = TICK, color, align = 'left'
  * A small card next to (ax, ay): a heading and rows of text, each optionally with a colored dot. It stays
  * inside `bounds` (a { x, y, w, h } rectangle), flipping to the other side of the anchor when it would stick out.
  */
-export function drawCard(ctx, env, colors, bounds, ax, ay, head, rows) {
+export function drawCard(ctx, env, colors, bounds, ax, ay, title, entries) {
+  // long names are shortened so the card never gets wider than the plot
+  const head = title && fitText(ctx, env, title, bounds.w - 24)
+  const rows = entries.map((r) => ({ ...r, text: fitText(ctx, env, r.text, bounds.w - 40) }))
   ctx.font = fontOf(env, TICK)
   const w = Math.max(ctx.measureText(head).width, ...rows.map((r) => ctx.measureText(r.text).width + (r.color ? 16 : 0))) + 20
   const h = 12 + (head ? 18 : 0) + rows.length * 17

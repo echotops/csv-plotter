@@ -1,19 +1,13 @@
+import { rgba } from '../lib/color'
 import { fmtNum } from '../lib/data'
 import { autoRange } from './axis'
-import { drawCard, label, TICK } from './text'
+import { AXIS_TITLE, drawCard, fitText, label, TICK, TITLE } from './text'
 import { formatLinear, linearTicks } from './ticks'
 
 // The scatter matrix: every column plotted against every other in a grid. Column c runs along the x axis of
 // grid column c and the y axis of grid row c; the diagonal (a column against itself) is left shaded and empty.
 
 const GAP = 6
-const TITLE = 15
-const AXIS_TITLE = 12
-
-const rgba = (hex, a) => {
-  const n = parseInt(hex.slice(1), 16)
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
-}
 
 const fitted = new WeakMap()
 function columnRanges(chart) {
@@ -38,13 +32,20 @@ export function drawMatrixBase(ctx, chart, w, h, env) {
   ctx.fillStyle = c.paper
   ctx.fillRect(0, 0, w, h)
   const n = chart.labels.length
-  const top = chart.title ? 44 : 14
-  const plot = { x: 76, y: top, w: w - 76 - 16, h: h - top - 62 }
-  if (plot.w < 60 * n * 0.5 || plot.h < 40 * n * 0.5) return null
+  const { title: titleSize, label: size } = chart.fonts
+  const grow = size - AXIS_TITLE
+  const top = chart.title ? 44 + titleSize - TITLE : 14
+  const left = 76 + grow
+  const plot = { x: left, y: top, w: w - left - 16, h: h - top - 62 - grow }
+  if (plot.w < 30 * n || plot.h < 20 * n) {
+    label(ctx, env, 'Make the window bigger to see the matrix', w / 2, h / 2, { color: c.muted, align: 'center' })
+    return null
+  }
   const cw = (plot.w - GAP * (n - 1)) / n
   const ch = (plot.h - GAP * (n - 1)) / n
   const geo = { matrix: true, plot, n, cw, ch, ranges: columnRanges(chart), flipY: false, hasY2: false }
-  if (chart.title) label(ctx, env, chart.title, 12, 22, { size: TITLE, color: c.font, weight: 500 })
+  if (chart.title)
+    label(ctx, env, fitText(ctx, env, chart.title, w - 24, titleSize, 500), 12, top / 2, { size: titleSize, color: c.font, weight: 500 })
 
   const cellX = (col) => plot.x + col * (cw + GAP)
   const cellY = (row) => plot.y + row * (ch + GAP)
@@ -111,10 +112,10 @@ export function drawMatrixBase(ctx, chart, w, h, env) {
         size: TICK - 1,
       }),
     )
-    label(ctx, env, chart.labels[col], cellX(col) + cw / 2, plot.y + plot.h + 36, {
+    label(ctx, env, fitText(ctx, env, chart.labels[col], cw, size), cellX(col) + cw / 2, plot.y + plot.h + 36 + grow / 2, {
       color: c.font,
       align: 'center',
-      size: AXIS_TITLE,
+      size,
     })
   }
   for (let r = 0; r < n; r++) {
@@ -128,10 +129,10 @@ export function drawMatrixBase(ctx, chart, w, h, env) {
         size: TICK - 1,
       }),
     )
-    label(ctx, env, chart.labels[r], 14, cellY(r) + ch / 2, {
+    label(ctx, env, fitText(ctx, env, chart.labels[r], ch, size), 14 + grow / 2, cellY(r) + ch / 2, {
       color: c.font,
       align: 'center',
-      size: AXIS_TITLE,
+      size,
       rotate: -Math.PI / 2,
     })
   }

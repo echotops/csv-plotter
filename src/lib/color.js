@@ -3,7 +3,7 @@
  *
  * Accepts the ways a person is likely to type a color into the trace color box — "#2ca02c", "#2c0",
  * "rgb(44, 160, 44)" or just "44,160,44" — and normalizes it to the "#rrggbb" form that
- * <input type="color"> and Plotly both understand.
+ * <input type="color"> and the plot both understand.
  */
 
 const clamp255 = (n) => Math.min(255, Math.max(0, Math.round(n)))
@@ -36,13 +36,8 @@ export function normalizeColor(text) {
   return null
 }
 
-/**
- * Format a "#rrggbb" color as the rgb(r, g, b) text people recognize
- *
- * @param {string} hex - A "#rrggbb" color
- * @returns {string} e.g. "rgb(44, 160, 44)"
- */
-export function toRgbText(hex) {
+/** A "#rrggbb" color with an opacity, as CSS rgba() text. */
+export function rgba(hex, alpha) {
   const n = parseInt(hex.slice(1), 16)
-  return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
 }

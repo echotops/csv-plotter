@@ -1,5 +1,5 @@
 /** A CSS-style cubic-bezier timing function, so canvas animations can move exactly like CSS transitions. */
-export function cubicBezier(x1, y1, x2, y2) {
+function cubicBezier(x1, y1, x2, y2) {
   const at = (s, a, b) => 3 * (1 - s) ** 2 * s * a + 3 * (1 - s) * s * s * b + s ** 3
   return (t) => {
     if (t <= 0) return 0

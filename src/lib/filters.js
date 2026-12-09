@@ -69,7 +69,7 @@ export function oddWindow(p, n) {
 }
 
 /** Centered moving average; the window shrinks at the edges. O(n). */
-export function rollingMean(y, wIn) {
+function rollingMean(y, wIn) {
   const n = y.length
   if (wIn <= 1 || n < 2) return y
   const w = Math.min(wIn, n)
@@ -98,7 +98,7 @@ function lowerBound(a, v, len) {
 }
 
 /** Sliding median, odd window, edges replicate the end samples (scipy mode='nearest'). */
-export function medianFilter(y, w) {
+function medianFilter(y, w) {
   const n = y.length
   const h = (w - 1) >> 1
   const out = new Float64Array(n)
@@ -120,7 +120,7 @@ export function medianFilter(y, w) {
   return out
 }
 
-export function gaussianFilter(y, sigma) {
+function gaussianFilter(y, sigma) {
   const n = y.length
   const r = Math.trunc(4 * sigma + 0.5)
   if (r < 1) return y
@@ -146,7 +146,7 @@ export function gaussianFilter(y, sigma) {
   return out
 }
 
-export function emaFilter(y, span) {
+function emaFilter(y, span) {
   const a = 2 / (Math.max(span, 1) + 1)
   const out = new Float64Array(y.length)
   out[0] = y[0]
@@ -200,7 +200,7 @@ function polyFitEval(seg, order, positions) {
 }
 
 /** Savitzky-Golay with scipy's mode='interp' edge handling (polynomial fit over the first/last window). */
-export function savgolFilter(y, w, order) {
+function savgolFilter(y, w, order) {
   const n = y.length
   const h = (w - 1) >> 1
   const V = vandermonde(w, order)
@@ -229,7 +229,7 @@ export function savgolFilter(y, w, order) {
   return out
 }
 
-export function butterSos(order, cutoff, fs, type) {
+function butterSos(order, cutoff, fs, type) {
   const wd = (2 * Math.PI * cutoff) / fs
   const warped = 2 * fs * Math.tan(wd / 2) // analog cutoff, rad/s (bilinear prewarp)
   const fs2 = 2 * fs
@@ -327,7 +327,7 @@ function sosfiltZi(sos) {
   return zi
 }
 
-export function sosFiltFilt(sos, x) {
+function sosFiltFilt(sos, x) {
   const firstOrder = sos.filter((s) => s[2] === 0 && s[5] === 0).length
   const edge = 3 * (2 * sos.length + 1 - firstOrder)
   const n = x.length

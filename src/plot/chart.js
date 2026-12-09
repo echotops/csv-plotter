@@ -1,12 +1,13 @@
-import { THEME_COLORS } from '../lib/plots'
 import { isAscending } from './hover'
 import { boxStats, density } from './stats'
+import { AXIS_TITLE, TITLE } from './text'
+import { THEME_COLORS } from './theme'
 
 // The canvas renderer's input. buildFigure() describes a plot as traces + layout (the vocabulary Plotly used,
 // which is still a handy way to say "a bar trace with these x, y and width"), and this turns that into a plain
 // chart spec:
 //
-//   { revision, title, theme, colors, grid, legend, hover: 'x' | 'cell',
+//   { revision, title, fonts: { title, label }, theme, colors, grid, legend, hover: 'x' | 'cell',
 //     x: { type: 'linear'|'log'|'time'|'category', title, range, ticks, labels, angle, pad },
 //     y: { type, title, range, ticks, reversed, pad }, y2: null | { type, title, range },
 //     series: [{ name, color, axis, x, y, mode, step, fill, width, size, alpha, ghost, inLegend, colors,
@@ -35,7 +36,11 @@ function axisOf(axis, type) {
   return { type, title: axis?.title?.text ?? '', range: rangeOf(axis, type) }
 }
 
+// a font size as typed, kept to something drawable (the box passes on "1" on the way to "18")
+const fontSize = (v, fallback) => (Number.isFinite(v) ? Math.min(48, Math.max(6, v)) : fallback)
+
 const baseOf = (fig) => ({
+  fonts: { title: fontSize(fig.fonts?.title, TITLE), label: fontSize(fig.fonts?.label, AXIS_TITLE) },
   revision: fig.layout.uirevision ?? '',
   title: fig.layout.title?.text ?? '',
   theme: THEME_COLORS[fig.theme] ? fig.theme : 'Dark',
@@ -43,6 +48,7 @@ const baseOf = (fig) => ({
   grid: fig.layout.xaxis?.showgrid !== false,
   legend: fig.layout.showlegend !== false,
   hover: 'x',
+  sound: fig.sound ?? null,
 })
 
 const SERIES_DEFAULTS = {
@@ -78,7 +84,6 @@ function groupChart(fig) {
     const reach = isBox
       ? [stats.lo, stats.hi, ...(showPoints && stats.outliers.length ? [stats.outliers[0], stats.outliers[stats.outliers.length - 1]] : [])]
       : [profile.ys[0], profile.ys[profile.ys.length - 1]]
-    const mean = ['mean', stats.mean]
     return {
       ...SERIES_DEFAULTS,
       name: names[i],
@@ -95,7 +100,7 @@ function groupChart(fig) {
       fill: isBox ? null : t.fillcolor,
       readout: isBox
         ? [['max', stats.max], ['q3', stats.q3], ['median', stats.median], ['q1', stats.q1], ['min', stats.min]]
-        : [['max', stats.max], ['mean', mean[1]], ['median', stats.median], ['min', stats.min]],
+        : [['max', stats.max], ['mean', stats.mean], ['median', stats.median], ['min', stats.min]],
     }
   })
   return {
@@ -117,7 +122,7 @@ function groupChart(fig) {
   }
 }
 
-/** The 2D histogram and the correlation heatmap: a grid of colored cells. */
+/** The 2D histogram, spectrogram and correlation heatmap: a grid of colored cells. */
 function heatmapChart(fig) {
   const { layout } = fig
   const t = fig.data[0]
@@ -167,6 +172,8 @@ function heatmapChart(fig) {
         scale: t.colorscale,
         gap: t.xgap ?? 0,
         showText: Boolean(t.texttemplate),
+        fixed: Boolean(t.fixedscale), // the colors keep this scale when zoomed
+        maxSpan: t.maxspan ?? 0,
         xLabels: categoricalX ? t.x : null,
         yLabels: categoricalY ? t.y : null,
         zName,
@@ -186,7 +193,8 @@ function heatmapChart(fig) {
     legend: false,
     hover: 'cell',
     x: axis(layout.xaxis, categoricalX, t.x, layout.xaxis?.tickangle ?? 0),
-    y: { ...axis(layout.yaxis, categoricalY, t.y, 0), reversed: layout.yaxis?.autorange === 'reversed' },
+    // cells fill the axis edge to edge: no breathing room above and below as line plots have
+    y: { ...axis(layout.yaxis, categoricalY, t.y, 0), reversed: layout.yaxis?.autorange === 'reversed', margin: 0 },
     y2: null,
     series,
     colorbar: { title: zName, scale: t.colorscale, cmin, cmax },
@@ -212,7 +220,7 @@ function matrixChart(fig) {
 export function chartFromFigure(fig) {
   if (fig.kind === 'Scatter matrix') return matrixChart(fig)
   if (fig.kind === 'Box' || fig.kind === 'Violin') return groupChart(fig)
-  if (fig.kind === '2D histogram' || fig.kind === 'Correlation heatmap') return heatmapChart(fig)
+  if (['2D histogram', 'Correlation heatmap', 'Spectrogram'].includes(fig.kind)) return heatmapChart(fig)
   const { layout, data } = fig
   const xaxis = layout.xaxis ?? {}
   const xType = AXIS_TYPES[xaxis.type] ?? 'linear'
@@ -255,12 +263,7 @@ export function chartFromFigure(fig) {
   const withScale = data.find((t) => t.marker?.showscale)
   const ticked = xaxis.tickmode === 'array'
   return {
-    revision: layout.uirevision ?? '',
-    title: layout.title?.text ?? '',
-    theme: THEME_COLORS[fig.theme] ? fig.theme : 'Dark',
-    colors: THEME_COLORS[fig.theme] ?? THEME_COLORS.Dark,
-    grid: xaxis.showgrid !== false,
-    legend: layout.showlegend !== false,
+    ...baseOf(fig),
     x: {
       ...axisOf(xaxis, xType),
       labels: categories,

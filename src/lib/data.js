@@ -19,6 +19,12 @@ export function normalize(y, mode) {
   return y[0] !== 0 ? y.map((v) => v / y[0]) : y
 }
 
+/** The names of a table's number columns. */
+export const numericNames = (table) => (table ? table.names.filter((n) => table.cols[n].kind === 'num') : [])
+
+/** The columns a formula (or an X axis) can use: numbers and times, not text. */
+export const valueNames = (table) => (table ? table.names.filter((n) => table.cols[n].kind !== 'str') : [])
+
 export const mean = (y) => {
   let s = 0
   for (let i = 0; i < y.length; i++) s += y[i]
@@ -57,10 +63,6 @@ export function take(a, idx) {
   const out = new Float64Array(idx.length)
   for (let i = 0; i < idx.length; i++) out[i] = a[idx[i]]
   return out
-}
-
-export function takeStr(a, idx) {
-  return idx ? Array.from(idx, (i) => a[i]) : a
 }
 
 export const finiteOnly = (a) => {

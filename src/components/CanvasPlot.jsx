@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { saveBlob, typingTarget } from '../lib/dom'
 import { panRange, subRange, zoomRange } from '../plot/axis'
-import { drawBase, drawChart, drawOverlay } from '../plot/draw'
+import { currentRanges, drawBase, drawChart, drawOverlay, soundHit } from '../plot/draw'
 import { cssEase, fadeMs } from '../plot/ease'
 import { ViewHistory } from '../plot/history'
 import { createMath } from '../plot/math'
@@ -52,9 +53,12 @@ function regionAt(geo, x, y) {
  * x), double-click to reset. The zoom is remembered while `chart.revision` stays the same, and ← / → step back
  * and forward through the views you have been to (a new view after stepping back replaces the ones ahead).
  *
+ * With a `sound` player the plot also shows its scrubber (drag it, or click the x axis, to move it) and, for a
+ * spectrogram, its frequency bars; what is zoomed into is what plays.
+ *
  * The ref exposes reset() and exportPng().
  */
-export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active = true }, ref) {
+export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active = true, sound = null }, ref) {
   const wrap = useRef(null)
   const canvas = useRef(null)
   const state = useRef({
@@ -75,6 +79,7 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
     mathVersion: 0,
     base: null,
     baseKey: null,
+    sound: null,
   })
 
   // The paint routine lives in a ref so event handlers and the animation loop always call the latest one.
@@ -83,13 +88,35 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
     const s = state.current
     if (!s.frame) s.frame = requestAnimationFrame(() => ((s.frame = 0), paint.current?.()))
   }
+  // what the drawing code needs besides the chart: the page's font and the typeset-label cache
+  const drawEnv = () => {
+    const s = state.current
+    s.math ??= createMath(() => (s.mathVersion++, schedule()))
+    return { font: getComputedStyle(canvas.current).fontFamily, math: s.math }
+  }
+  // where the scrubber and frequency bars are right now
+  const soundMarks = () => {
+    const { sound: player } = state.current
+    return player && { pos: player.position(), band: player.band }
+  }
+
+  // tell the player what the plot shows, within the data: zooming limits playback to the window
+  const syncWindow = () => {
+    const s = state.current
+    if (!s.sound || !s.geo || !s.chart.sound) return
+    const all = currentRanges(s.chart, {})
+    const clip = (a, b) => [Math.max(a[0], b[0]), Math.min(a[1], b[1])]
+    // a spectrogram's frequencies run from 0 to the highest row (the Nyquist frequency)
+    const freqs = s.chart.sound.spectral ? s.chart.series[0].grid.ys : null
+    s.sound.setWindow(clip(s.geo.ranges.x, all.x), freqs && clip(s.geo.ranges.y, [0, freqs[freqs.length - 1]]))
+  }
   paint.current = () => {
     const s = state.current
     const el = canvas.current
     if (!el || !s.size.w || !s.size.h) return
     const { w, h, dpr } = s.size
     const ctx = el.getContext('2d')
-    const env = { font: getComputedStyle(el).fontFamily, math: (s.math ??= createMath(() => (s.mathVersion++, schedule()))) }
+    const env = drawEnv()
     const snapped = s.drag?.kind === 'box' && s.geo ? snapBox(s.drag.box, s.geo.plot) : null
     const ui = { hover: s.hover, box: snapped && { ...snapped.box, useX: snapped.useX, useY: snapped.useY } }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -131,8 +158,10 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
       s.geo = drawBase(bctx, s.chart, w, h, s.view, env)
       s.baseKey = { chart: s.chart, view: s.view, w, h, dpr, math: s.mathVersion }
     }
+    syncWindow()
     ctx.drawImage(s.base, 0, 0, w, h)
-    drawOverlay(ctx, s.chart, s.geo, ui, env)
+    drawOverlay(ctx, s.chart, s.geo, { ...ui, sound: soundMarks() }, env)
+    if (s.sound?.playing) schedule() // keep the scrubber moving
   }
 
   useImperativeHandle(ref, () => ({
@@ -151,17 +180,8 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
       out.height = s.size.h * scale
       const ctx = out.getContext('2d')
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
-      const env = { font: getComputedStyle(canvas.current).fontFamily, math: (s.math ??= createMath(schedule)) }
-      drawChart(ctx, s.chart, s.size.w, s.size.h, s.view, { hover: null, box: null }, env)
-      out.toBlob((blob) => {
-        if (!blob) return
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = 'plot.png'
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(url), 1000)
-      }, 'image/png')
+      drawChart(ctx, s.chart, s.size.w, s.size.h, s.view, { hover: null, box: null }, drawEnv())
+      out.toBlob((blob) => blob && saveBlob(blob, 'plot.png'), 'image/png')
     },
   }))
 
@@ -192,6 +212,12 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
     state.current.mode = mode
     state.current.active = active
   }, [mode, active])
+
+  useEffect(() => {
+    state.current.sound = sound
+    schedule()
+    return sound?.subscribe(schedule)
+  }, [sound])
 
   // size: follow the container, drawing at the screen's pixel density
   useEffect(() => {
@@ -250,8 +276,7 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
       const s = state.current
       if (!s.active || s.drag || s.chart.kind === 'matrix' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      const t = e.target
-      if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))) return
+      if (typingTarget(e.target)) return
       const view = e.key === 'ArrowLeft' ? s.history.back() : s.history.forward()
       e.preventDefault()
       if (!view) return
@@ -271,6 +296,25 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
     const s = state.current
     if (e.button !== 0 && e.button !== 1) return
     const { x, y } = local(e)
+    const capture = () => {
+      try {
+        canvas.current.setPointerCapture(e.pointerId) // keeps the drag going outside the canvas
+      } catch {
+        // not an active pointer (or capture unsupported): the drag still works while inside the canvas
+      }
+    }
+    const grabbed = e.button === 0 && s.sound && s.geo ? soundHit(s.geo, soundMarks(), x, y) : null
+    if (grabbed) {
+      // silence while scrubbing; it carries on from the new spot when let go
+      const resume = grabbed === 'scrub' && s.sound.playing
+      if (resume) s.sound.pause()
+      s.drag = { kind: 'sound', which: grabbed, resume }
+      s.hover = null
+      capture()
+      e.preventDefault()
+      schedule()
+      return
+    }
     const where = s.chart.kind === 'matrix' ? null : regionAt(s.geo, x, y)
     if (!where) return
     const panning = e.button === 1 || where !== 'plot' || s.mode === 'pan' || e.shiftKey || e.pointerType === 'touch'
@@ -283,11 +327,7 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
       box: { x0: x, y0: y, x1: x, y1: y },
     }
     s.hover = null
-    try {
-      canvas.current.setPointerCapture(e.pointerId) // keeps the drag going outside the canvas
-    } catch {
-      // not an active pointer (or capture unsupported): the drag still works while inside the canvas
-    }
+    capture()
     e.preventDefault()
     schedule()
   }
@@ -296,8 +336,24 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
     const s = state.current
     const { x, y } = local(e)
     const d = s.drag
+    if (d?.kind === 'sound') {
+      if (d.which === 'scrub') s.sound.seek(s.geo.xs.val(x))
+      else {
+        const [lo, hi] = s.sound.band
+        const f = s.geo.ys.val(y)
+        s.sound.setBand(d.which === 'lo' ? Math.min(f, hi) : lo, d.which === 'hi' ? Math.max(f, lo) : hi)
+      }
+      schedule()
+      return
+    }
     if (!d) {
       s.hover = { x, y }
+      const over = s.sound && s.geo ? soundHit(s.geo, soundMarks(), x, y) : null
+      if (over) {
+        canvas.current.style.cursor = over === 'scrub' ? 'ew-resize' : 'ns-resize'
+        schedule()
+        return
+      }
       const where = s.chart.kind === 'matrix' ? null : regionAt(s.geo, x, y)
       canvas.current.style.cursor =
         where === 'plot' ? (s.mode === 'pan' ? 'grab' : 'crosshair') : where === 'x' ? 'ew-resize' : where ? 'ns-resize' : 'default'
@@ -329,6 +385,17 @@ export const CanvasPlot = forwardRef(function CanvasPlot({ chart, mode, active =
       canvas.current.releasePointerCapture?.(e.pointerId)
     } catch {
       // the capture was already gone
+    }
+    if (d.kind === 'sound') {
+      if (d.resume) s.sound.play()
+      else if (d.which !== 'scrub') s.sound.commitBand()
+      schedule()
+      return
+    }
+    // a click (not a drag) on the x axis moves the scrubber there
+    if (d.kind === 'pan' && d.where === 'x' && s.sound && s.geo) {
+      const { x } = local(e)
+      if (Math.abs(x - d.x0) < 3) s.sound.seek(s.geo.xs.val(x))
     }
     if (d.kind === 'pan') s.history.record(s.view)
     if (d.kind === 'box' && s.geo) {

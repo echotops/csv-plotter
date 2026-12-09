@@ -5,6 +5,14 @@
     <link rel="icon" type="image/png" href="%BASE_URL%favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CSV Explorer</title>
+    <script>
+      // apply a remembered light theme before anything paints (the app takes over from here)
+      try {
+        if (localStorage.getItem('csv-explorer-theme') === 'Light') document.documentElement.dataset.theme = 'light'
+      } catch {
+        // storage blocked: the default theme
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

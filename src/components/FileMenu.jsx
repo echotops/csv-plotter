@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useDismiss } from '../hooks'
 
 /**
  * The file picker as one compact chip showing the current file; clicking it (or pressing /) opens a
@@ -11,20 +12,14 @@ export function FileMenu({ sources, selected, onSelect, folder, canPickFolder, a
   const search = useRef(null)
   const current = sources.find((s) => s.id === selected)
 
-  useEffect(() => {
-    if (!open) return
-    search.current?.focus()
-    const away = (e) => {
-      if (!root.current?.contains(e.target)) setOpen(false)
-    }
-    document.addEventListener('pointerdown', away)
-    return () => document.removeEventListener('pointerdown', away)
-  }, [open, setOpen])
-
   const close = () => {
     setOpen(false)
     setQuery('')
   }
+  useDismiss(root, open, close)
+  useEffect(() => {
+    if (open) search.current?.focus()
+  }, [open])
   const matches = sources.filter((s) => s.label.toLowerCase().includes(query.trim().toLowerCase()))
   const choose = (id) => {
     onSelect(id)
@@ -48,12 +43,7 @@ export function FileMenu({ sources, selected, onSelect, folder, canPickFolder, a
         <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div
-          className="popover"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') close()
-          }}
-        >
+        <div className="popover">
           <input
             ref={search}
             type="text"

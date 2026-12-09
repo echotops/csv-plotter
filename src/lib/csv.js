@@ -33,7 +33,7 @@ function sniffDelimiter(text) {
 }
 
 /** Column-major split of delimited text. Handles quotes, CRLF, comment lines and blank lines. */
-export function parseColumns(text, delim) {
+function parseColumns(text, delim) {
   const cols = []
   const D = delim.charCodeAt(0)
   const n = text.length
@@ -151,7 +151,7 @@ function toNumber(s) {
   return Number(t)
 }
 
-export function convertColumn(vals) {
+function convertColumn(vals) {
   const n = vals.length
   const nums = new Float64Array(n)
   let ok = true
