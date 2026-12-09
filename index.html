@@ -5,8 +5,16 @@
     <link rel="icon" type="image/png" href="/csv-plotter/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CSV Explorer</title>
-    <script type="module" crossorigin src="/csv-plotter/assets/index-D8ZTH3Pi.js"></script>
-    <link rel="stylesheet" crossorigin href="/csv-plotter/assets/index-BJYcd4FI.css">
+    <script>
+      // apply a remembered light theme before anything paints (the app takes over from here)
+      try {
+        if (localStorage.getItem('csv-explorer-theme') === 'Light') document.documentElement.dataset.theme = 'light'
+      } catch {
+        // storage blocked: the default theme
+      }
+    </script>
+    <script type="module" crossorigin src="/csv-plotter/assets/index-DZcUsuqA.js"></script>
+    <link rel="stylesheet" crossorigin href="/csv-plotter/assets/index-No7RSQ7e.css">
   </head>
   <body>
     <div id="root"></div>
